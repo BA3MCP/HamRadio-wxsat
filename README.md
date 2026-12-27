@@ -11,14 +11,14 @@ HamRadio 的气象卫星地面站附属。在游戏里架天线、串低噪放�
 
 ### 1.1.1
 
-- 修复放下设备后整块显示为黑紫缺模型：28 个方块状态原来只写了空变体，而方块本身有 `facing` 与 `post` 两个属性，游戏找不到匹配的变体就退回缺失模型。现在每个方块写全 `facing` × `post` 的 8 个变体。
+* 修复放下设备后整块显示为黑紫缺模型：28 个方块状态原来只写了空变体，而方块本身有 `facing` 与 `post` 两个属性，游戏找不到匹配的变体就退回缺失模型。现在每个方块写全 `facing` × `post` 的 8 个变体。
 
 ### 1.1.1
 
-- **星历改成按组拉取**：默认一次取 CelesTrak `weather` 组，缺的再按 NORAD 单独补，两者都失败才用本地缓存；开关、间隔、分组都在 `config/hamradio-wxsat/orbit.properties`。
-- **卫星目录扩到 17 颗现役气象卫星**：NOAA-15／18／19、Meteor-M N2-3／N2-4、GOES-16／18／19、Himawari-9、Meteosat-9／10／11、Elektro-L 3／4、Fengyun-4A／4B、GK-2A。
-- **对外导出**：`config/hamradio-wxsat/panel-export.json` 与 `panel-map.png`，给面板的地图页读站点与底图。
-- 许可证由 CC0-1.0 换成 Apache-2.0，源码文件补版权头。
+* **星历改成按组拉取**：默认一次取 CelesTrak `weather` 组，缺的再按 NORAD 单独补，两者都失败才用本地缓存；开关、间隔、分组都在 `config/hamradio-wxsat/orbit.properties`。
+* **卫星目录扩到 17 颗现役气象卫星**：NOAA-15／18／19、Meteor-M N2-3／N2-4、GOES-16／18／19、Himawari-9、Meteosat-9／10／11、Elektro-L 3／4、Fengyun-4A／4B、GK-2A。
+* **对外导出**：`config/hamradio-wxsat/panel-export.json` 与 `panel-map.png`，给面板的地图页读站点与底图。
+* 许可证由 CC0-1.0 换成 Apache-2.0，源码文件补版权头。
 
 ### 1.0.0
 
@@ -73,3 +73,4 @@ Apache-2.0，见 `LICENSE`。
 ## 验证记录
 
 JDK 25 + Gradle 9.7.1 下完整构建通过（`gradlew build`），含 47 项不启动游戏的离线断言与发布 JAR 内容校验；未启动真实客户端或专用服务器跑完整过境。
+
