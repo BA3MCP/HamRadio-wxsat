@@ -1,1 +1,34 @@
-{"variants":{"":{"model":"hamradio_wxsat:block/world_rotator"}}}
+{
+  "variants": {
+    "facing=north,post=true": {
+      "model": "hamradio_wxsat:block/world_rotator"
+    },
+    "facing=north,post=false": {
+      "model": "hamradio_wxsat:block/world_rotator"
+    },
+    "facing=east,post=true": {
+      "model": "hamradio_wxsat:block/world_rotator",
+      "y": 90
+    },
+    "facing=east,post=false": {
+      "model": "hamradio_wxsat:block/world_rotator",
+      "y": 90
+    },
+    "facing=south,post=true": {
+      "model": "hamradio_wxsat:block/world_rotator",
+      "y": 180
+    },
+    "facing=south,post=false": {
+      "model": "hamradio_wxsat:block/world_rotator",
+      "y": 180
+    },
+    "facing=west,post=true": {
+      "model": "hamradio_wxsat:block/world_rotator",
+      "y": 270
+    },
+    "facing=west,post=false": {
+      "model": "hamradio_wxsat:block/world_rotator",
+      "y": 270
+    }
+  }
+}

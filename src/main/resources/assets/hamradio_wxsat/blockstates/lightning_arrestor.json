@@ -1,1 +1,34 @@
-{"variants":{"":{"model":"hamradio_wxsat:block/world_lightning_arrestor"}}}
+{
+  "variants": {
+    "facing=north,post=true": {
+      "model": "hamradio_wxsat:block/world_lightning_arrestor"
+    },
+    "facing=north,post=false": {
+      "model": "hamradio_wxsat:block/world_lightning_arrestor"
+    },
+    "facing=east,post=true": {
+      "model": "hamradio_wxsat:block/world_lightning_arrestor",
+      "y": 90
+    },
+    "facing=east,post=false": {
+      "model": "hamradio_wxsat:block/world_lightning_arrestor",
+      "y": 90
+    },
+    "facing=south,post=true": {
+      "model": "hamradio_wxsat:block/world_lightning_arrestor",
+      "y": 180
+    },
+    "facing=south,post=false": {
+      "model": "hamradio_wxsat:block/world_lightning_arrestor",
+      "y": 180
+    },
+    "facing=west,post=true": {
+      "model": "hamradio_wxsat:block/world_lightning_arrestor",
+      "y": 270
+    },
+    "facing=west,post=false": {
+      "model": "hamradio_wxsat:block/world_lightning_arrestor",
+      "y": 270
+    }
+  }
+}
