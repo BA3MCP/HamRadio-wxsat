@@ -104,15 +104,15 @@ tasks.register('wxsatReleaseContents') {
             }
             def base = 'assets/hamradio_wxsat/'
             def m = parse.parse(z.getInputStream(artifact('fabric.mod.json')))
-            assert m.id == 'hamradio_wxsat' && m.version == '1.1.2' && m.license == 'Apache-2.0'
+            assert m.id == 'hamradio_wxsat' && m.version == '1.1.3' && m.license == 'Apache-2.0'
             assert m.depends.hamradio == '=3.2.3' && m.depends.fabricloader == '>=0.20.1' && m.depends['fabric-api'] == '>=0.161.0'
             assert !z.entries().toList().any { it.name == 'radio/HamRadio.class' || it.name == 'radio/Device.class' || it.name.startsWith('assets/hamradio/') || it.name.endsWith('hamradio-3.2.3.jar') }
-            assert z.entries().toList().count { it.name.startsWith(base+'textures/item/') && it.name.endsWith('.png') } == 47
-            z.entries().toList().findAll { it.name.startsWith(base+'textures/item/') && it.name.endsWith('.png') }.each { e ->
+            assert z.entries().toList().count { it.name.startsWith(base+'textures/item/') && it.name.endsWith('.png') && !it.name.endsWith('_mesh.png') } == 47
+            z.entries().toList().findAll { it.name.startsWith(base+'textures/item/') && it.name.endsWith('.png') && !it.name.endsWith('_mesh.png') }.each { e ->
                 def id = e.name.tokenize('/').last().replace('.png','')
                 def png = z.getInputStream(e).withCloseable { javax.imageio.ImageIO.read(it) }
                 assert png.width == 16 && png.height == 16
-                artifact(base+"textures/block/${id}.png")
+                artifact(base+"textures/item/${id}_mesh.png")
                 artifact(base+"items/${id}.json")
                 artifact("data/hamradio_wxsat/recipe/${id}.json")
                 def model = parse.parse(z.getInputStream(artifact(base+"models/block/${id}.json")))
