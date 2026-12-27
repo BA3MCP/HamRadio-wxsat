@@ -1,0 +1,1 @@
+{"parent":"minecraft:recipes/root","criteria":{"ingredients":{"trigger":"minecraft:inventory_changed","conditions":{"items":[{"items":"minecraft:iron_nugget"}]}},"unlocked":{"trigger":"minecraft:recipe_unlocked","conditions":{"recipe":"hamradio_wxsat:inline_dcblock"}}},"requirements":[["ingredients","unlocked"]],"rewards":{"recipes":["hamradio_wxsat:inline_dcblock"]}}

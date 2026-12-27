@@ -1,0 +1,1 @@
+{"type":"minecraft:crafting_shaped","category":"misc","pattern":["B I"," C ","  B"],"key":{"I":"minecraft:iron_ingot","C":"minecraft:copper_ingot","B":"minecraft:iron_bars"},"result":{"id":"hamradio_wxsat:horn","count":1}}

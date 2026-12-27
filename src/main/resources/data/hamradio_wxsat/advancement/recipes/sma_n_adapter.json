@@ -1,0 +1,1 @@
+{"parent":"minecraft:recipes/root","criteria":{"ingredients":{"trigger":"minecraft:inventory_changed","conditions":{"items":[{"items":"minecraft:gold_nugget"}]}},"unlocked":{"trigger":"minecraft:recipe_unlocked","conditions":{"recipe":"hamradio_wxsat:sma_n_adapter"}}},"requirements":[["ingredients","unlocked"]],"rewards":{"recipes":["hamradio_wxsat:sma_n_adapter"]}}
