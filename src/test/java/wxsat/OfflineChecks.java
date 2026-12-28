@@ -62,7 +62,11 @@ public final class OfflineChecks {
         edge("station_pc",4,"speaker",0,"audio_cable",3);
         t(!Wiring.plan(port("qfh",0),port("sdr_node",0),"coax",1,false,false,true).isEmpty(),"connector mismatch");
         t(!Wiring.plan(port("station_pc",0),port("sbc",2),"usb_cable",4,false,false,true).isEmpty(),"medium mismatch");
-        same(Wiring.plan(port("sdr_node",1),port("sbc",1),"usb_cable",6,false,false,true),"超过线长上限（5 格）");
+        // No hard length caps any more: physics (loss / long digital runs) is the only limit.
+        same(Wiring.plan(port("sdr_node",1),port("sbc",1),"usb_cable",600,false,false,true),"");
+        same(Wiring.plan(port("qfh",0),port("mast_box",0),"coax",240,false,false,true),"");
+        var longUsb=new WxEntity.Link(new WxEntity.Ref(BlockPos.ZERO,0,java.util.UUID.randomUUID()),0,"usb_cable",65,0);
+        t(Wiring.digital(longUsb)>0&&Wiring.digital(new WxEntity.Link(longUsb.peer(),0,"usb_cable",4,0))==0,"long digital runs pay, short ones do not");
         same(Wiring.plan(port("qfh",0),port("mast_box",0),"coax",2,true,false,true),"端口已占用");
         same(Wiring.plan(port("qfh",0),port("mast_box",0),"coax",2,false,true,true),"会形成环路");
         t(!Wiring.plan(port("dish_fixed",0),port("sdr_node",0),"hardline_reel",20,false,false,false).isEmpty(),"support required");

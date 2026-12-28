@@ -56,6 +56,7 @@ final class StationScreen extends Screen {
    int h;
    int page;
    int sel;
+   int catalogScroll;
    int lineScroll;
    int card;
    int product;
@@ -183,6 +184,20 @@ final class StationScreen extends Screen {
       this.init();
    }
 
+   private void stepSel(int delta) {
+      int n = Math.max(1, arr(this.state, "sats").size());
+      this.sel = Math.floorMod(this.sel + delta, n);
+   }
+
+   /** 星历列表可视行数：标题与站点两行在上，明细四行与脚注、按钮在下。 */
+   private int catalogSlots() {
+      return Math.max(1, (this.h - 96 - 6 - 56) / 14);
+   }
+
+   private int catalogMaxScroll() {
+      return Math.max(0, arr(this.state, "sats").size() - this.catalogSlots());
+   }
+
    private EditBox edit(String hint, int xx, int yy, int ww, String value) {
       EditBox e = new EditBox(this.font, this.x + xx, this.y + yy, ww, 17, Component.literal(hint));
       e.setMaxLength(18);
@@ -197,7 +212,7 @@ final class StationScreen extends Screen {
       this.az = null;
       this.el = null;
       this.w = Math.min(450, this.width - 8);
-      this.h = Math.min(this.catalog ? 260 : 315, this.height - 8);
+      this.h = Math.min(315, this.height - 8);
       this.x = (this.width - this.w) / 2;
       this.y = (this.height - this.h) / 2;
       this.b("×", this.w - 29, 5, 22, this::onClose);
@@ -205,8 +220,8 @@ final class StationScreen extends Screen {
          this.row(
             this.h - 23,
             new String[]{"上一颗", "下一颗", "更新"},
-            () -> this.sel = Math.floorMod(this.sel - 1, 5),
-            () -> this.sel = (this.sel + 1) % 5,
+            () -> this.stepSel(-1),
+            () -> this.stepSel(1),
             () -> this.send("catalog", "")
          );
       } else {
@@ -367,6 +382,10 @@ final class StationScreen extends Screen {
    }
 
    public boolean mouseScrolled(double a, double b, double c, double d) {
+      if (this.catalog) {
+         this.catalogScroll = (int)Math.clamp(this.catalogScroll + (d < 0.0 ? 1 : -1), 0, this.catalogMaxScroll());
+         return true;
+      }
       this.lineScroll = Math.clamp((long)(this.lineScroll + (d < 0.0 ? 1 : -1)), 0, Math.max(0, arr(this.state, "chain").size() - 1));
       return true;
    }
@@ -423,7 +442,7 @@ final class StationScreen extends Screen {
    private void renderCatalog(GuiGraphicsExtractor g) {
       JsonArray a = arr(this.state, "sats");
       if (!a.isEmpty()) {
-         this.sel = Math.min(this.sel, a.size() - 1);
+         this.sel = Math.clamp(this.sel, 0, a.size() - 1);
          this.text(
             g,
             fmt(
@@ -438,12 +457,25 @@ final class StationScreen extends Screen {
             -5587514
          );
          this.text(g, utc(lng(this.state, "utc")), 8, 42, -5587514);
-         int yy = 57;
+         int slots = this.catalogSlots();
+         this.catalogScroll = Math.clamp(this.catalogScroll, 0, this.catalogMaxScroll());
+         if (this.sel < this.catalogScroll) {
+            this.catalogScroll = this.sel;
+         } else if (this.sel >= this.catalogScroll + slots) {
+            this.catalogScroll = this.sel - slots + 1;
+         }
 
-         for (int i = 0; i < a.size(); i++) {
+         if (this.catalogMaxScroll() > 0) {
+            this.text(g, "滚轮翻页 " + (this.catalogScroll + 1) + "–" + Math.min(a.size(), this.catalogScroll + slots) + " / " + a.size(), this.w - 132, 42, -5587514, 124);
+         }
+
+         int top = 56;
+
+         for (int i = this.catalogScroll; i < Math.min(a.size(), this.catalogScroll + slots); i++) {
             JsonObject sat = a.get(i).getAsJsonObject();
             JsonObject look = obj(sat, "look");
             String status = bool(sat, "demo") ? "历史演示" : (look == null ? "轨道缺失或过期" : (dbl(look, "el") > 0.0 ? "可见" : "地平线下"));
+            int yy = top + (i - this.catalogScroll) * 14;
             if (i == this.sel) {
                g.fill(this.x + 6, this.y + yy - 2, this.x + this.w - 6, this.y + yy + 11, -14134185);
             }
@@ -455,26 +487,27 @@ final class StationScreen extends Screen {
                yy,
                i == this.sel ? -6234672 : -1774096
             );
-            yy += 14;
          }
 
          JsonObject sat = a.get(this.sel).getAsJsonObject();
          JsonObject look = obj(sat, "look");
          JsonObject pass = obj(sat, "pass");
+         int detail = this.h - 96;
          if (look != null) {
-            this.label(g, fmt("方位 %.1f° · 仰角 %+.1f° · 距离 %.0f km", dbl(look, "az"), dbl(look, "el"), dbl(look, "km")), 135);
-            this.label(g, fmt("多普勒 %+.0f Hz · 轨道历元 %s", dbl(look, "doppler"), utc(lng(look, "epoch"))), 149);
+            this.label(g, fmt("方位 %.1f° · 仰角 %+.1f° · 距离 %.0f km", dbl(look, "az"), dbl(look, "el"), dbl(look, "km")), detail);
+            this.label(g, fmt("多普勒 %+.0f Hz · 轨道历元 %s", dbl(look, "doppler"), utc(lng(look, "epoch"))), detail + 14);
+         } else {
+            this.label(g, "无实时轨道数据", detail);
          }
 
          if (pass != null) {
-            this.text(g, "升起 " + utc(lng(pass, "rise")), 8, 164, -6234672);
-            this.label(g, "最高 " + utc(lng(pass, "peak")) + fmt(" · %.1f°", dbl(pass, "max")), 178);
-            this.label(g, "落下 " + utc(lng(pass, "set")), 192);
+            this.text(g, "升起 " + utc(lng(pass, "rise")) + " · 最高 " + utc(lng(pass, "peak")), 8, detail + 28, -6234672);
+            this.label(g, "落下 " + utc(lng(pass, "set")) + fmt(" · 最高仰角 %.1f°", dbl(pass, "max")), detail + 42);
          } else {
-            this.text(g, bool(sat, "demo") ? "已退役：离线历史演示，无实时轨道。" : (bool(sat, "geo") ? "静止轨道：按当前指向调盘，无极轨过境预约。" : "暂时没有有效的极轨过境预报。"), 8, 164, -17538);
+            this.text(g, bool(sat, "demo") ? "已退役：离线历史演示，无实时轨道。" : (bool(sat, "geo") ? "静止轨道：按当前指向调盘，无极轨过境预约。" : "暂时没有有效的极轨过境预报。"), 8, detail + 28, -17538);
          }
 
-         this.text(g, "可见不代表现实正在播发；接收与成像只发生在游戏中。", 8, this.h - 39, -5587514);
+         this.text(g, "可见不代表现实正在播发；接收与成像只发生在游戏中。", 8, this.h - 38, -5587514);
       }
    }
 

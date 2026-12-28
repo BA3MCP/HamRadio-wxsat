@@ -31,15 +31,15 @@ final class Reception {
     record Tune(long hz,int rate,int gain,String polar,boolean bias,boolean doppler,int sdr){}
     static final class Search {String reason="找不到有效的天线 → SDR → 电脑路径";int remaining=144;}
     static Lock fail(String why){return new Lock(why,-40,0,-140,0,8,null,null,List.of());}
-    record DataPath(At sdr,List<At> data,int host,boolean installed){}
+    record DataPath(At sdr,List<At> data,int host,boolean installed,double digital){}
     static Lock evaluate(ServerLevel l,At pc,Orbits.Sat sat,Orbits.Look look,Tune tune){
         if(pc.u().failed)return fail("电脑故障：潜行持铁锭右键修复");
         var power=new Wiring.Budget();if(!power.add(l,pc,pc.u().model().watts()))return fail(power.problem);
         if(look==null)return fail("轨道资料缺失或已过期");if(look.el()<=0)return fail("卫星在地平线以下");
         if(tune.rate()<sat.width()*2)return fail("采样率不足：最低 "+sat.width()*2+" 样本/秒");
         Search q=new Search();List<DataPath> receivers=new ArrayList<>();
-        for(int i=USB1;i<=USB2;i++)if(pc.e().units[i]!=null)receivers.add(new DataPath(new At(pc.e(),i,pc.e().units[i]),List.of(),i-USB1,true));
-        for(int i=0;i<=2;i++)findData(l,pc,i,List.of(),new HashSet<>(),q,receivers,i);
+        for(int i=USB1;i<=USB2;i++)if(pc.e().units[i]!=null)receivers.add(new DataPath(new At(pc.e(),i,pc.e().units[i]),List.of(),i-USB1,true,0));
+        for(int i=0;i<=2;i++)findData(l,pc,i,List.of(),new HashSet<>(),q,receivers,i,0);
         if(receivers.isEmpty())return fail("无 SDR：安装 USB 棒或连接塔顶 SDR");
         Lock result=null;
         for(var d:receivers){
@@ -52,14 +52,15 @@ final class Reception {
         }
         return result==null?fail(q.reason):result;
     }
-    private static void findData(ServerLevel l,At d,int index,List<At> trail,Set<Ref> seen,Search q,List<DataPath> out,int host){
+    private static void findData(ServerLevel l,At d,int index,List<At> trail,Set<Ref> seen,Search q,List<DataPath> out,int host,double digital){
         if(q.remaining--<=0||seen.size()>12||!seen.add(d.ref())||d.u().failed||!d.u().enabled)return;
         var b=Wiring.peer(l,d,index);
         if(b!=null){
-            var id=b.u().id;if(id.equals("sdr_node")||id.equals("sdr_dongle"))out.add(new DataPath(b,List.copyOf(trail),host,false));
+            var lk=d.u().links.get(index);double dd=digital+(lk==null?0:Wiring.digital(lk));
+            var id=b.u().id;if(id.equals("sdr_node")||id.equals("sdr_dongle"))out.add(new DataPath(b,List.copyOf(trail),host,false,dd));
             else if(id.equals("usb_hub")||id.equals("sbc")){
                 var more=new ArrayList<>(trail);more.add(b);int from=id.equals("usb_hub")?1:0,to=id.equals("usb_hub")?5:2;
-                for(int j=from;j<to;j++)findData(l,b,j,more,seen,q,out,host);
+                for(int j=from;j<to;j++)findData(l,b,j,more,seen,q,out,host,dd);
             }
         }seen.remove(d.ref());
     }
@@ -140,6 +141,8 @@ final class Reception {
             double loss=Wiring.loss(h.wire,carrier/1e6);factor=noiseFactor(factor,net,pow(loss));net*=pow(-loss);dbm-=loss;
             lines.add(String.format(Locale.ROOT,"%s %d 格 −%.2f dB",h.wire.line().equals("hardline_reel")?"馈管":"软同轴",h.wire.length(),loss));
         }
+        double data=path.digital();
+        if(data>0){factor=noiseFactor(factor,net,pow(data));net*=pow(-data);dbm-=data;lines.add(String.format(Locale.ROOT,"数字链路超长 −%.2f dB（USB 抖动 / 网线码率）",data));}
         factor=noiseFactor(factor,net,pow(sdr.u().id.equals("sdr_node")?2.3:3.5));
         double nf=10*Math.log10(factor),snr=input-(-174+10*Math.log10(sat.width())+nf),err=carrier+doppler-(tune.hz()+(tune.doppler()?doppler:0));
         String reason="";double bwLimit=(tune.rate()-sat.width())/2.;

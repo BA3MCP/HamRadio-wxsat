@@ -31,8 +31,8 @@ import static wxsat.Catalog.*;
 import static wxsat.WxEntity.*;
 
 public final class Wiring {
-    record Line(Medium medium,int max){}
-    static final Map<String,Line> LINES=Map.of("coax",new Line(Medium.RF,3),"hardline_reel",new Line(Medium.RF,128),"power",new Line(Medium.DC,128),"usb_cable",new Line(Medium.USB,5),"lan_cable",new Line(Medium.LAN,100),"audio_cable",new Line(Medium.AUDIO,3),"ground_wire",new Line(Medium.EARTH,16));
+    record Line(Medium medium){}
+    static final Map<String,Line> LINES=Map.of("coax",new Line(Medium.RF),"hardline_reel",new Line(Medium.RF),"power",new Line(Medium.DC),"usb_cable",new Line(Medium.USB),"lan_cable",new Line(Medium.LAN),"audio_cable",new Line(Medium.AUDIO),"ground_wire",new Line(Medium.EARTH));
     record End(Ref ref,int port,Port type){}
     record Draft(ServerLevel level,End end,String line,ItemStack stack,long until){}
     record Choice(Ref ref,int port,long until){}
@@ -50,7 +50,7 @@ public final class Wiring {
     }
     public static boolean cancelReel(ServerPlayer p){return DRAFTS.remove(p.getUUID())!=null;}
     static InteractionResult item(UseOnContext c,String line){if(c.getPlayer() instanceof ServerPlayer p)click(p,c,line);return InteractionResult.SUCCESS;}
-    static int hardline(ItemStack s){return Math.clamp(s.getOrDefault(DataComponents.CUSTOM_DATA,CustomData.EMPTY).copyTag().getIntOr("wxsat_metres",32),0,128);}
+    static int hardline(ItemStack s){return Math.max(0,s.getOrDefault(DataComponents.CUSTOM_DATA,CustomData.EMPTY).copyTag().getIntOr("wxsat_metres",32));}
     static String plug(String adapter,String p){return switch(adapter){case "sma_n_adapter"->p.equals("SMA")?"N":null;case "n_sma_adapter"->p.equals("N")?"SMA":null;case "sma_bnc_adapter"->p.equals("SMA")?"BNC":null;default->null;};}
     static Port port(At a,int i){
         Port p=a.u().model().ports().get(i);String plug=plug(a.u().adapters.getOrDefault(i,""),p.plug());return plug==null?p:new Port(p.label(),p.medium(),plug,p.role());
@@ -84,7 +84,6 @@ public final class Wiring {
     static String plan(Port a,Port b,String line,int len,boolean occupied,boolean loops,boolean support){
         Line spec=LINES.get(line);if(spec==null||a.medium()!=spec.medium||b.medium()!=spec.medium)return "介质不匹配";
         if(occupied)return "端口已占用";if(!compatible(a,b,line))return "端口类型不匹配";
-        if(len<1||len>spec.max)return "超过线长上限（"+spec.max+" 格）";
         if(loops)return "会形成环路";
         if(line.equals("hardline_reel")&&!support)return "馈管须直走，每 8 格以内要有支架";
         return "";
@@ -173,6 +172,12 @@ public final class Wiring {
         }if(any)e.sync();
     }
     static double loss(Link x,double mhz){return x.length()*(x.line().equals("hardline_reel")?(mhz<250?.02:.08):(mhz<250?.35:1.4))+.2*x.adapt();}
+    /** 数字链路超出规范长度的等效代价：USB 的 IQ 抖动按噪声计，网线只有很轻的码率代价。 */
+    static double digital(Link x){
+        if(x.line().equals("usb_cable"))return Math.max(0,x.length()-5)*.35;
+        if(x.line().equals("lan_cable"))return Math.max(0,x.length()-100)*.05;
+        return 0;
+    }
     record Supply(BlockPos pos,UUID id){}
     static final class Budget {
         final Map<Supply,Long> amounts=new LinkedHashMap<>();String problem="";
