@@ -51,7 +51,7 @@ final class Signal {
     }
     static boolean audible(boolean hasSound,double snr,int squelch){return hasSound&&snr>=squelch;}
     static int pixel(int mode,int v,int temp,int land,boolean missingLine){
-        if(missingLine)return 0x792248;if(v==255||temp==255)return 0x602B82;
+        if(missingLine)return 0x792248;if(v==255||temp==255)return 0x602B82;if(v==0&&mode!=2)return 0x1A1A1A;
         if(mode==0)return (v<<16)|(v<<8)|v;
         if(mode==2){int f=255-temp;return (Math.clamp(f*2,0,255)<<16)|(Math.clamp(238-Math.abs(f-124)*2,0,255)<<8)|Math.clamp(275-f,0,255);}
         return switch(land){case 1->((v/4)<<16)|((v/2+12)<<8)|Math.min(255,v+42);case 2->((v*9/10)<<16)|((v*19/20)<<8)|v;

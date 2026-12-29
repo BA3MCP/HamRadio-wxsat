@@ -41,28 +41,52 @@ public final class Orbits {
     public record Sat(int id,String name,long hz,int width,String mode,String polar,double threshold,boolean geo,boolean demo,double eirp){}
     public record Look(double az,double el,double km,double doppler,long epoch){}
 
-    /** 现役可收的气象卫星，频率取各自下行主频。 */
+    /**
+     * 现役气象卫星全表，按下行频段分组。NORAD 编号取自 CelesTrak 的 weather 分组，
+     * 频率取各自公开的下行主频。AHRPT 那一组（1.7 GHz / X 波段）本版本只做跟踪与过境预报，
+     * 解调链还没有实现，界面上会标出「仅跟踪」。
+     */
     public static final List<Sat> CATALOG=List.of(
-        // 137 MHz APT：NOAA 极轨，模拟慢扫描
+        // 137 MHz APT：NOAA 极轨，模拟慢扫描，1 行 2080 采样
         new Sat(25338,"NOAA-15",137_620_000,38_000,"APT","RHCP",6,false,false,46),
         new Sat(28654,"NOAA-18",137_912_500,38_000,"APT","RHCP",6,false,false,46),
-        new Sat(33591,"NOAA-19",137_100_000,38_000,"APT","RHCP",6,false,true,46),
-        // 137 MHz LRPT：Meteor-M 数字慢扫描
-        new Sat(57166,"Meteor-M N2-3",137_900_000,150_000,"LRPT","RHCP",4,false,false,50),
-        new Sat(59051,"Meteor-M N2-4",137_100_000,150_000,"LRPT","RHCP",4,false,false,50),
-        // 1.7 GHz HRIT：静止轨道凝视
-        new Sat(41866,"GOES-16",1_694_100_000,1_205_000,"HRIT","LINEAR",5,true,false,70),
-        new Sat(51850,"GOES-18",1_694_100_000,1_205_000,"HRIT","LINEAR",5,true,false,70),
-        new Sat(60133,"GOES-19",1_694_100_000,1_205_000,"HRIT","LINEAR",5,true,false,70),
-        new Sat(41836,"Himawari-9",1_691_000_000,1_205_000,"HRIT","LINEAR",5,true,false,70),
-        new Sat(36411,"Meteosat-9",1_695_150_000,1_205_000,"HRIT","LINEAR",5,true,false,68),
+        new Sat(33591,"NOAA-19",137_100_000,38_000,"APT","RHCP",6,false,false,46),
+        // 137 MHz LRPT：Meteor-M 数字慢扫描，72k/80k QPSK
+        new Sat(44387,"Meteor-M2 2",137_100_000,150_000,"LRPT","RHCP",4,false,false,50),
+        new Sat(57166,"Meteor-M2 3",137_900_000,150_000,"LRPT","RHCP",4,false,false,50),
+        new Sat(59051,"Meteor-M2 4",137_100_000,150_000,"LRPT","RHCP",4,false,false,50),
+        // 1.7 GHz / X 波段 AHRPT：极轨高码率，仅跟踪
+        new Sat(38771,"Metop-B",1_701_300_000,4_000_000,"AHRPT","LINEAR",6,false,false,66),
+        new Sat(43689,"Metop-C",1_701_300_000,4_000_000,"AHRPT","LINEAR",6,false,false,66),
+        new Sat(65159,"Metop-SG A1",1_701_300_000,4_000_000,"AHRPT","LINEAR",6,false,false,66),
+        new Sat(43013,"NOAA-20 (JPSS-1)",1_707_000_000,4_000_000,"AHRPT","LINEAR",6,false,false,66),
+        new Sat(54234,"NOAA-21 (JPSS-2)",1_707_000_000,4_000_000,"AHRPT","LINEAR",6,false,false,66),
+        new Sat(43010,"Fengyun-3D",1_704_500_000,4_000_000,"AHRPT","LINEAR",6,false,false,66),
+        new Sat(49008,"Fengyun-3E",1_704_500_000,4_000_000,"AHRPT","LINEAR",6,false,false,66),
+        new Sat(57490,"Fengyun-3F",1_704_500_000,4_000_000,"AHRPT","LINEAR",6,false,false,66),
+        new Sat(56232,"Fengyun-3G",1_704_500_000,4_000_000,"AHRPT","LINEAR",6,false,false,66),
+        new Sat(65815,"Fengyun-3H",1_704_500_000,4_000_000,"AHRPT","LINEAR",6,false,false,66),
+        new Sat(59481,"WSF-M",7_812_000_000L,4_000_000,"AHRPT","LINEAR",6,false,false,70),
+        // 1.7 GHz HRIT/LRIT：静止轨道凝视
+        new Sat(60133,"GOES-19 (East)",1_694_100_000,1_205_000,"HRIT","LINEAR",5,true,false,70),
+        new Sat(51850,"GOES-18 (West)",1_694_100_000,1_205_000,"HRIT","LINEAR",5,true,false,70),
+        new Sat(41866,"GOES-16 (备用)",1_694_100_000,1_205_000,"HRIT","LINEAR",5,true,false,70),
+        new Sat(41836,"Himawari-9",1_687_100_000,1_205_000,"HRIT","LINEAR",5,true,false,70),
+        new Sat(40267,"Himawari-8 (备用)",1_687_100_000,1_205_000,"HRIT","LINEAR",5,true,false,70),
+        new Sat(54810,"Fengyun-4B",1_687_500_000,1_205_000,"HRIT","LINEAR",5,true,false,68),
+        new Sat(41882,"Fengyun-4A (备用)",1_687_500_000,1_205_000,"HRIT","LINEAR",5,true,false,68),
+        new Sat(28912,"Meteosat-9",1_695_150_000,1_205_000,"HRIT","LINEAR",5,true,false,68),
         new Sat(38552,"Meteosat-10",1_695_150_000,1_205_000,"HRIT","LINEAR",5,true,false,68),
         new Sat(40732,"Meteosat-11",1_695_150_000,1_205_000,"HRIT","LINEAR",5,true,false,68),
-        new Sat(44903,"Elektro-L 3",1_691_000_000,1_205_000,"HRIT","LINEAR",5,true,false,66),
+        new Sat(54743,"Meteosat-12 (MTG-I1)",1_695_150_000,1_205_000,"HRIT","LINEAR",5,true,false,70),
         new Sat(55506,"Elektro-L 4",1_691_000_000,1_205_000,"HRIT","LINEAR",5,true,false,66),
-        new Sat(41882,"Fengyun-4A",1_687_500_000,1_205_000,"HRIT","LINEAR",5,true,false,68),
-        new Sat(54810,"Fengyun-4B",1_687_500_000,1_205_000,"HRIT","LINEAR",5,true,false,68),
-        new Sat(44057,"GK-2A",1_692_140_000,1_205_000,"HRIT","LINEAR",5,true,false,66));
+        new Sat(44903,"Elektro-L 3 (备用)",1_691_000_000,1_205_000,"HRIT","LINEAR",5,true,false,66),
+        new Sat(43823,"GK-2A",1_692_140_000,1_205_000,"HRIT","LINEAR",5,true,false,66),
+        new Sat(39216,"INSAT-3D",1_692_500_000,1_205_000,"HRIT","LINEAR",5,true,false,64),
+        new Sat(41752,"INSAT-3DR",1_692_500_000,1_205_000,"HRIT","LINEAR",5,true,false,64),
+        new Sat(58990,"INSAT-3DS",1_692_500_000,1_205_000,"HRIT","LINEAR",5,true,false,64),
+        new Sat(47719,"Arktika-M 1",1_692_000_000,1_205_000,"HRIT","LINEAR",5,true,false,62),
+        new Sat(58584,"Arktika-M 2",1_692_000_000,1_205_000,"HRIT","LINEAR",5,true,false,62));
 
     public static Sat sat(int id){for(var s:CATALOG)if(s.id==id)return s;return null;}
     static Path config(){return FabricLoader.getInstance().getConfigDir().resolve("hamradio-wxsat");}
@@ -103,7 +127,7 @@ public final class Orbits {
         var tleDir=dir.resolve("orbits");Files.createDirectories(tleDir);
         Map<Integer,String[]> groupTle=online?fetchGroup(group,tleDir):Map.of();
 
-        long now=now();var observer=WxParent.observer();var result=new HashMap<Integer,Entry>();int hits=0;
+        long now=now();var observer=site;var result=new HashMap<Integer,Entry>();int hits=0;
         for(Sat s:CATALOG){
             if(s.demo)continue;
             if(worker!=owner||Thread.currentThread().isInterrupted())return;
@@ -180,10 +204,19 @@ public final class Orbits {
     }
 
     static Orbit parse(String txt,int id,long now){var p=firstPair(txt);return p==null?null:build(p,id,now);}
+    /** 观测点：世界原点 (0,0) 为北京，1 格 = 1 米，+z 向南、+x 向东。 */
+    private static Orbit.Observer site=new Orbit.Observer(39.9042,116.4074,.044);
+    static Orbit.Observer site(){return site;}
+    static void site(double x,double z,double y){
+        double lat=Math.clamp(39.9042+z/111320.0,-89.9,89.9);
+        double lon=116.4074+x/(111320.0*Math.cos(Math.toRadians(39.9042)));
+        if(lon>180)lon-=360;if(lon<-180)lon+=360;
+        site=new Orbit.Observer(lat,lon,Math.clamp(y,0,25000)/1000);
+    }
     static Look look(Sat s,long t){return look(s,t,false);}
     static Look look(Sat s,long t,boolean receiver){
         if(s.demo)return receiver?new Look(168,52,1025,0,0):null;
-        var e=data.get(s.id);if(e==null||!e.orbit.fresh(t))return null;return look(e.orbit,WxParent.observer(),s.hz,t);
+        var e=data.get(s.id);if(e==null||!e.orbit.fresh(t))return null;return look(e.orbit,site,s.hz,t);
     }
     static Look look(Orbit orbit,Orbit.Observer point,long hz,long t){
         var l=orbit.look(t,point);if(l==null)return null;var a=orbit.look(t-1,point);var b=orbit.look(t+1,point);
@@ -191,7 +224,7 @@ public final class Orbits {
     }
     static Orbit.Pass pass(Sat s,long t){
         var e=data.get(s.id);
-        return e==null||!e.orbit.fresh(t)||!e.observer.equals(WxParent.observer())?null:e.passes.stream().filter(p->p.set()>t).findFirst().orElse(null);
+        return e==null||!e.orbit.fresh(t)||!e.observer.equals(site)?null:e.passes.stream().filter(p->p.set()>t).findFirst().orElse(null);
     }
     static boolean online(){return online;}
     static String source(){return source;}

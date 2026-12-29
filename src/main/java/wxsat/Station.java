@@ -79,12 +79,12 @@ public final class Station {
     }
     private static String power(ServerLevel l,At a){if(a.u().failed)return "设备损坏：潜行持铁锭右键修复";if(a.u().id.equals("inline_lna"))return "由下游同轴偏置供电";if(a.u().id.equals("sdr_dongle"))return "由 USB 供电";var p=new Wiring.Budget();return p.add(l,a,a.u().model().watts())?null:p.problem;}
     private static void list(ServerPlayer p,boolean opening){
-        long t=Orbits.now();var point=WxParent.observer();var rows=new ArrayList<Map<String,Object>>();
+        long t=Orbits.now();Orbits.site(p.getX(),p.getZ(),p.getY());var point=Orbits.site();var rows=new ArrayList<Map<String,Object>>();
         for(var sat:Orbits.CATALOG){
             var out=new LinkedHashMap<String,Object>();out.put("id",sat.id());out.put("name",sat.name());out.put("hz",sat.hz());out.put("mode",sat.mode());out.put("demo",sat.demo());out.put("geo",sat.geo());
             var look=Orbits.look(sat,t);out.put("look",look);out.put("pass",sat.geo()||sat.demo()?null:Orbits.pass(sat,t));rows.add(out);
         }
-        Protocol.state(p,opening?"catalog_open":"catalog",Map.of("utc",t,"lat",point.lat(),"lon",point.lon(),"sample",WxParent.sample(),"online",Orbits.online(),"sats",rows));
+        Protocol.state(p,opening?"catalog_open":"catalog",Map.of("utc",t,"lat",point.lat(),"lon",point.lon(),"sample",false,"online",Orbits.online(),"sats",rows));
     }
     static void command(ServerPlayer p,Protocol.Command c){
         long tick=p.level().getGameTime();UUID id=p.getUUID();if(p.isSpectator())return;
@@ -151,7 +151,7 @@ public final class Station {
             only.put(a.ref(),new Job(p,a,sat.id(),tune,pass.rise(),pass.set(),Phase.SCHEDULED));u.status="已预约 "+Orbits.utc(pass.rise());saveReservations(l.getServer());return;}
         var lk=Reception.evaluate(l,a,sat,Orbits.look(sat,now,true),tune);if(!lk.ok()){u.status=lk.reason();return;}
         var pass=Orbits.pass(sat,now);long end=pass!=null&&pass.rise()<=now?pass.set():now+90;
-        var job=new Job(p,a,sat.id(),tune,now,end,Phase.RECORDING);job.scan=new Images.Scan(a.e().getBlockPos(),now);only.put(a.ref(),job);u.status="录制中";
+        var job=new Job(p,a,sat.id(),tune,now,end,Phase.RECORDING);job.scan=new Images.Scan(a.e().getBlockPos(),now);var az=Orbits.look(sat,now,true);if(az!=null)job.scan.bearing=az.az();only.put(a.ref(),job);u.status="录制中";
     }
     private static void finish(ServerPlayer p,Job job,boolean partial){
         var scan=job.scan;var a=WxEntity.at(job.level,job.station);
@@ -232,14 +232,16 @@ public final class Station {
             var j=jobs(p.getUUID()).get(a.ref());var sat=Orbits.sat(j==null?index(u):j.sat);var settings=j==null?tune(u):j.tune;long now=Orbits.now();var lk=Reception.evaluate(p.level(),a,sat,Orbits.look(sat,now,true),settings);
             data.put("sat",sat.name());data.put("satId",sat.id());data.put("mode",sat.mode());data.put("hz",settings.hz());data.put("rate",settings.rate());data.put("gain",settings.gain());data.put("polar",settings.polar());data.put("sdr",settings.sdr());
             data.put("snr",lk.snr());data.put("doppler",lk.doppler());data.put("nf",lk.noise());data.put("reason",lk.ok()?"可接收（游戏模拟）":lk.reason());data.put("chain",lk.lines().stream().limit(30).toList());
-            data.put("job",j==null?"":j.phase==Phase.SCHEDULED?"预约 "+Orbits.utc(j.rise):"录制中 "+j.scan.row+"/"+Signal.SIZE+" 行 · 丢行 "+j.scan.bad);
+            data.put("job",j==null?"":j.phase==Phase.SCHEDULED?"预约 "+Orbits.utc(j.rise):"录制中 "+j.scan.row+"/"+Images.ROWS+" 行 · 丢行 "+j.scan.bad);
             data.put("listen",LISTEN.getOrDefault(p.getUUID(),new Listen(false,false)));data.put("pending",RECENT.containsKey(p.getUUID())&&RECENT.get(p.getUUID()).ref.equals(a.ref()));
             data.put("spectrum",Base64.getEncoder().encodeToString(Signal.sample(sat.mode(),now*113+p.level().getGameTime(),lk.snr(),lk.error(),settings.rate(),settings.gain(),j==null||j.scan==null?37:j.scan.sample).spectrum()));
         }Protocol.state(p,op,data);
     }
     private static void save(ServerPlayer p,At a,Recent result){
         if(!FILE_BUSY.add(p.getUUID()))return;var id=p.getUUID();var server=p.level().getServer();
-        FILES.submit(()->{boolean ok=Images.save(server,id,result.capture.decode(Orbits.sat(result.sat).name()));server.execute(()->{
+        FILES.submit(()->{var product=result.capture.decode(Orbits.sat(result.sat).name());boolean ok=Images.save(server,id,product);
+            if(ok)result.capture.png(Images.gallery(server,id).resolve(product.id()+".png"));
+            server.execute(()->{
             FILE_BUSY.remove(id);if(ok){RECENT.remove(id,result);a.u().status="解码完成，图库中可查看";a.e().setChanged();}
             else a.u().status="图库写入失败，请重试";if(server.getPlayerList().getPlayer(id)==p){WxBlock.msg(p,a.u().status);if(ok)gallery(p);}
         });});

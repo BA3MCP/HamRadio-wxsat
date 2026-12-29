@@ -83,10 +83,32 @@ public final class OfflineChecks {
         t(Reservations.eligible(q,105)&&!Reservations.eligible(q,221),"past reservations never restart");
         t(!Signal.audible(true,2,5)&&Signal.audible(true,5,5)&&!Signal.audible(false,9,5),"squelch gate");
         for(String mode:List.of("APT","LRPT","HRIT")){var s=Signal.sample(mode,23,12,0,1_024_000,24,5);same(s.spectrum().length,64);same(s.pcm().length,960);}
-        var scan=new Images.Scan(BlockPos.ZERO,123);scan.capture[0]=frame;scan.row=1;
-        var img=scan.decode("fixture");same(img.missingRows(),Signal.SIZE-1);same(img.missingPixels(),1);same(img.pixel(0,0),0x602B82);same(img.pixel(0,Signal.SIZE),0x792248);same(img.pixel(0,1),0x787878);
+        t(Math.abs(Geo.latOf(0)-39.90)<1e-9,"world origin is Beijing latitude");
+        t(Math.abs(Geo.lonOf(0)-116.41)<1e-9,"world origin is Beijing longitude");
+        t(Geo.latOf(-1000)<39.90&&Math.abs(Geo.latOf(-1000)-39.90+0.008983)<1e-4,"z=-1000 is 1 km south of Beijing");
+        t(Geo.lonOf(1000)>116.41,"x=+1000 is east");
+        t(Math.abs(Geo.zOf(Geo.latOf(-731))-(-731))<1e-6,"latitude round-trip");
+        t(Math.abs(Geo.xOf(Geo.lonOf(420))-420)<1e-6,"longitude round-trip");
+        var off=Geo.offset(39.90,116.41,1000,0);t(Math.abs(off[0]-Geo.latOf(1000))<1e-9,"1 km north is z=+1000");t(Math.abs(Geo.offset(39.90,116.41,-1000,0)[0]-Geo.latOf(-1000))<1e-9,"1 km south is z=-1000");
+        t(Earth.ready(),"land mask loaded");
+        t(Earth.land(39.9,116.4),"Beijing is on land");
+        t(!Earth.land(-40,-140),"South Pacific is water");
+        t(Earth.cloud(39.9,116.4,0)>=0&&Earth.cloud(39.9,116.4,0)<=1,"cloud in range");
+        byte[] ga=new byte[Apt.VIDEO],gb=new byte[Apt.VIDEO];for(int k=0;k<Apt.VIDEO;k++){ga[k]=(byte)(k*255/(Apt.VIDEO-1));gb[k]=(byte)(255-k*255/(Apt.VIDEO-1));}
+        var tele=new byte[Apt.TELE];
+        var line=new Apt.Line(ga,gb,tele);
+        var good=Apt.demodulate(Apt.modulate(line,1,34,new java.util.SplittableRandom(7)),1);
+        t(good!=null,"sync locks at 34 dB");same(good.tele().length,Apt.TELE);
+        int worst=0;double sum=0;for(int k=0;k<Apt.VIDEO;k++){int e=Math.abs(Byte.toUnsignedInt(good.a()[k])-Byte.toUnsignedInt(ga[k]));worst=Math.max(worst,e);sum+=e;}
+        t(sum/Apt.VIDEO<=4,"mean video error within 4 levels, got "+sum/Apt.VIDEO);
+        t(worst<=40,"worst video error within 40 levels, got "+worst);
+        t(Apt.demodulate(Apt.modulate(line,1,-20,new java.util.SplittableRandom(7)),1)==null,"no sync at -20 dB, line dropped");
+        same(Apt.SYNC*2+Apt.VIDEO*2+Apt.TELE+Apt.SPACE,Apt.LINE);
+        same(Signal.pixel(0,0,90,0,false),0x1A1A1A);
+        var scan=new Images.Scan(BlockPos.ZERO,123);
+        var img=scan.decode("fixture");same(img.missingRows(),Signal.SIZE);same(img.missingPixels(),Signal.SIZE*Signal.SIZE);same(img.pixel(0,0),0x792248);
         var output=new BufferedImage(2,2,BufferedImage.TYPE_INT_RGB);output.setRGB(0,0,img.pixel(2,0));var bytes=new ByteArrayOutputStream();t(ImageIO.write(output,"PNG",bytes),"PNG writer available");
-        same(ImageIO.read(new ByteArrayInputStream(bytes.toByteArray())).getRGB(0,0)&0xffffff,0x602B82);
+        same(ImageIO.read(new ByteArrayInputStream(bytes.toByteArray())).getRGB(0,0)&0xffffff,0x792248);
     }
     public static void main(String[] args) throws Exception{orbit();circuits();signal();System.out.println("HamRadio-wxsat: "+checks+" offline assertions passed (no game process)");}
 }

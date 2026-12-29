@@ -639,7 +639,7 @@ final class StationScreen extends Screen {
    private void renderImage(GuiGraphicsExtractor g) {
       if (this.image != null) {
          this.label(g, this.image.sat() + " · " + utc(this.image.utc()), 50);
-         this.text(g, "紫：区块未加载 · 玫红：缺行 · 1 像素 = 1 格，非真实 GSD", 8, 64, -5587514);
+         this.text(g, "紫：缺块 · 玫红：缺行 · 1 格 = 1 m，像素间距 = 该星星下点分辨率", 8, 64, -5587514);
          int size = Images.Product.size();
          int scale = Math.max(1, Math.min((this.h - 114) / size, (this.w - 18) / size));
          int offsetX = this.x + (this.w - size * scale) / 2;

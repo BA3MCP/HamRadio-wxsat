@@ -27,6 +27,7 @@ import radio.orbit.Orbit;
 public final class WxParent {
     public static Orbit.Observer observer(){return SatelliteService.point;}
     public static boolean sample(){return SatelliteService.samplePoint;}
+
     public static boolean panel(ServerPlayer p){return !p.isSpectator()&&SatelliteService.panel(p);}
     public static int reelType(ItemStack stack){return stack.getItem() instanceof GearItems.Reel r?(r.coax?1:2):0;}
     public static BigInteger length(ItemStack stack){return GearItems.Reel.length(stack);}
