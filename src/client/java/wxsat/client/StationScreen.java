@@ -51,6 +51,9 @@ final class StationScreen extends Screen {
    private int galleryPages = 1;
    private int galleryTotal;
    private Images.Product image;
+   private int[] rgbCache;
+   private int rgbCacheMode = -1;
+   private Images.Product rgbCacheImage;
    private final Deque<byte[]> cascade = new ArrayDeque<>();
    private byte[] spec = new byte[64];
    int x;
@@ -95,19 +98,29 @@ final class StationScreen extends Screen {
             this.card = 0;
             this.page = 3;
             this.init();
-            break;
-         case "image":
-            int n = Images.Product.size() * Images.Product.size();
-            byte[] a = decode(str(data, "visible"));
-            byte[] b = decode(str(data, "infrared"));
-            byte[] c = decode(str(data, "land"));
-            String drops = str(data, "drops");
-            if (a.length == n && b.length == n && c.length == n && drops.length() == Images.Product.size()) {
-               this.image = new Images.Product(str(data, "id"), str(data, "sat"), lng(data, "utc"), num(data, "rows"), num(data, "pixels"), a, b, c, drops, str(data, "downlink"), str(data, "fec"));
-               this.page = 4;
-               this.init();
-            }
       }
+   }
+
+   void showImage(Images.Product p) {
+      this.image = p;
+      this.rgbCache = null;
+      this.rgbCacheImage = null;
+      this.rgbCacheMode = -1;
+      // Only jump into the viewer if the player is still on the gallery tabs; never yank them back from another tab.
+      if (this.page == 3 || this.page == 4) {
+         this.page = 4;
+         this.init();
+      }
+   }
+
+   private void ensureRgbCache() {
+      if (this.image == null) return;
+      int n = this.image.width() * this.image.height();
+      if (this.rgbCache != null && this.rgbCache.length == n && this.rgbCacheMode == this.product && this.rgbCacheImage == this.image) return;
+      this.rgbCache = new int[n];
+      for (int i = 0; i < n; i++) this.rgbCache[i] = this.image.pixel(this.product, i);
+      this.rgbCacheMode = this.product;
+      this.rgbCacheImage = this.image;
    }
 
    private void updateSpectrum() {
@@ -287,7 +300,7 @@ final class StationScreen extends Screen {
                );
             } else if (this.page == 4) {
                this.row(
-                  this.h - 23, new String[]{"灰阶", "伪彩", "模拟红外", "导出 PNG"}, () -> this.product = 0, () -> this.product = 1, () -> this.product = 2, this::export
+                  this.h - 23, new String[]{"灰阶", "伪彩", "红外增强", "导出 PNG"}, () -> this.product = 0, () -> this.product = 1, () -> this.product = 2, this::export
                );
             }
          } else {
@@ -648,25 +661,32 @@ final class StationScreen extends Screen {
    private void renderImage(GuiGraphicsExtractor g) {
       if (this.image != null) {
          this.label(g, this.image.sat() + " · " + utc(this.image.utc()), 50);
-         this.text(g, "紫：缺块 · 玫红：缺行 · 1 格 = 1 m，像素间距 = 该星星下点分辨率", 8, 64, -5587514);
-         int size = Images.Product.size();
-         int scale = Math.max(1, Math.min((this.h - 114) / size, (this.w - 18) / size));
-         int offsetX = this.x + (this.w - size * scale) / 2;
-         int offsetY = this.y + 77;
+         boolean apt = "APT".equals(this.image.downlink());
+         this.text(g, apt ? "暗灰：未探索区 · 黑横条：失锁 · 两侧竖条与右端灰阶楔：APT 同步/遥测" : "暗灰：未探索区 · 暗噪点块：数字丢段/不可纠突发", 8, 64, -5587514);
+         this.ensureRgbCache();
+         int iw = this.image.width(), ih = this.image.height();
+         int scale = Math.max(1, Math.min((this.h - 118) / ih, (this.w - 20) / iw));
+         int offsetX = this.x + (this.w - iw * scale) / 2;
+         int offsetY = this.y + 75;
 
-         for (int yy = 0; yy < size; yy++) {
-            for (int xx = 0; xx < size; xx++) {
-               int a = offsetX + xx * scale;
+         if (this.rgbCache != null) {
+            for (int yy = 0; yy < ih; yy++) {
                int b = offsetY + yy * scale;
-               if (b + scale <= this.y + this.h - 34) {
-                  g.fill(a, b, a + scale, b + scale, 0xFF000000 | this.image.pixel(this.product, yy * size + xx));
+               if (b + scale > this.y + this.h - 35) break;
+               int xx = 0;
+               while (xx < iw) {
+                  int colour = this.rgbCache[yy * iw + xx];
+                  int end = xx + 1;
+                  while (end < iw && this.rgbCache[yy * iw + end] == colour) end++;
+                  g.fill(offsetX + xx * scale, b, offsetX + end * scale, b + scale, 0xFF000000 | colour);
+                  xx = end;
                }
             }
          }
 
          String info = this.image.downlink() + (this.image.fecInfo().isEmpty() ? "" : " · " + this.image.fecInfo());
          if (info.length() > 76) info = info.substring(0, 76);
-         this.text(g, "缺行 " + this.image.missingRows() + " · 缺块 " + this.image.missingPixels() + " · " + info, 8, this.h - 39, -6234672);
+         this.text(g, this.image.width() + "×" + this.image.height() + " · 缺行 " + this.image.missingRows() + " · 缺块 " + this.image.missingPixels() + " · " + info, 8, this.h - 39, -6234672);
       }
    }
 
@@ -714,11 +734,13 @@ final class StationScreen extends Screen {
       if (this.image != null) {
          try {
             UUID id = UUID.fromString(this.image.id());
-            int n = Images.Product.size();
-            BufferedImage img = new BufferedImage(n, n, 1);
+            int iw = this.image.width(), ih = this.image.height();
+            BufferedImage img = new BufferedImage(iw, ih, BufferedImage.TYPE_INT_RGB);
 
-            for (int i = 0; i < n * n; i++) {
-               img.setRGB(i % n, i / n, this.image.pixel(this.product, i));
+            for (int y = 0; y < ih; y++) {
+               for (int x = 0; x < iw; x++) {
+                  img.setRGB(x, y, this.image.pixel(this.product, x, y));
+               }
             }
 
             Path dir = StationScreen.MinecraftAccess.dir().resolve("hamradio-wxsat").resolve("exports");

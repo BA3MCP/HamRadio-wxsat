@@ -16,6 +16,7 @@
 package wxsat;
 
 import java.util.*;
+import java.nio.file.*;
 import java.time.Instant;
 import java.awt.image.BufferedImage;
 import java.io.*;
@@ -149,11 +150,17 @@ public final class OfflineChecks {
         t(worst<=40,"worst video error within 40 levels, got "+worst);
         t(Apt.demodulate(Apt.modulate(line,1,-20,new java.util.SplittableRandom(7)),1)==null,"no sync at -20 dB, line dropped");
         same(Apt.SYNC*2+Apt.VIDEO*2+Apt.TELE+Apt.SPACE,Apt.LINE);
-        same(Signal.pixel(0,0,90,0,false),0x1A1A1A);
+        same(Signal.pixel(0,0,90,0,false),0);
+        same(Signal.pixel(0,200,90,0,false),0xC8C8C8);
+        int dropCol=Signal.pixel(0,120,120,0,true);
+        t(((dropCol>>16)&255)<60,"dropped line renders as dark black bar, got "+Integer.toHexString(dropCol));
         var scan=new Images.Scan(BlockPos.ZERO,123);
-        var img=scan.decode("fixture");same(img.missingRows(),Signal.SIZE);same(img.missingPixels(),Signal.SIZE*Signal.SIZE);same(img.pixel(0,0),0x792248);
-        var output=new BufferedImage(2,2,BufferedImage.TYPE_INT_RGB);output.setRGB(0,0,img.pixel(2,0));var bytes=new ByteArrayOutputStream();t(ImageIO.write(output,"PNG",bytes),"PNG writer available");
-        same(ImageIO.read(new ByteArrayInputStream(bytes.toByteArray())).getRGB(0,0)&0xffffff,0x792248);
+        var img=scan.decode("fixture");same(img.missingRows(),img.height());same(img.missingPixels(),img.width()*img.height());
+        int unImg=img.pixel(0,img.width()/2,5);t(((unImg>>16)&255)<50,"unrendered dropped row is dark, not magenta/purple");
+        var output=new BufferedImage(img.width(),img.height(),BufferedImage.TYPE_INT_RGB);
+        for(int y=0;y<img.height();y++)for(int x=0;x<img.width();x++)output.setRGB(x,y,0xff000000|img.pixel(0,x,y));
+        var bytes=new ByteArrayOutputStream();t(ImageIO.write(output,"PNG",bytes),"PNG writer available");
+        same(ImageIO.read(new ByteArrayInputStream(bytes.toByteArray())).getRGB(img.width()/2,5)&0xffffff,unImg);
     }
     static void recordingRules(){
         same(RecordingRules.MIN_ROWS,4);
@@ -175,6 +182,354 @@ public final class OfflineChecks {
         t(!RecordingRules.mayUpdateStatus(true,true)&&!RecordingRules.mayUpdateStatus(false,false)&&RecordingRules.mayUpdateStatus(true,false),"status overwrite guard for concurrent saves and active recordings");
         t(!RecordingRules.advanceRowsDuringOutage(1000)&&RecordingRules.advanceRowsDuringOutage(-1),"hard outage pauses row advancement while healthy/fade advances");
         same(RecordingRules.outagePauseShiftMs(1000, 3500), 2500L);same(RecordingRules.outagePauseShiftMs(-1, 3500), 0L);same(RecordingRules.outagePauseShiftMs(5000, 3000), 0L);
+
+        // Default observer is Guangzhou for wxsat only (independent from parent HMR observer); config overrides sync both Orbits & Geo.
+        same(Geo.DEFAULT_LAT,23.1291);same(Geo.DEFAULT_LON,113.2644);
+        double[] gzDefault=WxConfig.parseOrigin("","");
+        t(Math.abs(gzDefault[0]-23.1291)<1e-9&&Math.abs(gzDefault[1]-113.2644)<1e-9,"empty origin_lat/origin_lon defaults to Guangzhou, not parent observer");
+        double[] custom=WxConfig.parseOrigin(" 30.57 ","104.06");
+        t(Math.abs(custom[0]-30.57)<1e-9&&Math.abs(custom[1]-104.06)<1e-9,"custom paired origin_lat/origin_lon respected");
+        for(String[] bad:new String[][]{{"abc","104"},{"30",""},{"","104"},{null,"104"},{"89","104"},{"-90","10"},{"NaN","110"},{"Infinity","10"}}){
+            double[] p=WxConfig.parseOrigin(bad[0],bad[1]);
+            t(Math.abs(p[0]-23.1291)<1e-9&&Math.abs(p[1]-113.2644)<1e-9,"invalid/half-filled origin pair falls back to Guangzhou");
+        }
+        Orbits.setSite(gzDefault[0],gzDefault[1],Geo.DEFAULT_ALT_KM);
+        t(Orbits.site().lat()==Geo.ORIGIN_LAT&&Math.abs(Orbits.site().lon()-Geo.ORIGIN_LON)<1e-9,"Orbits observer and Geo origin stay synchronized");
+        t(Math.abs(Geo.latOf(0)-23.1291)<1e-9&&Math.abs(Geo.lonOf(0)-113.2644)<1e-9,"world origin (0,0) maps to Guangzhou");
+        var obsGz=Orbits.observerAt(new BlockPos(0,110,0));
+        t(Math.abs(obsGz.lat()-23.1291)<1e-6&&Math.abs(obsGz.lon()-113.2644)<1e-6,"observerAt origin block sits at Guangzhou with block altitude");
+        Orbits.setSite(30.57,104.06,0.5);
+        t(Math.abs(Orbits.site().lat()-30.57)<1e-9&&Math.abs(Geo.ORIGIN_LAT-30.57)<1e-9,"custom setSite updates both Orbits and Geo");
+        Orbits.setSite(Geo.DEFAULT_LAT,Geo.DEFAULT_LON,Geo.DEFAULT_ALT_KM);
     }
-    public static void main(String[] args) throws Exception{orbit();circuits();signal();recordingRules();System.out.println("HamRadio-wxsat: "+checks+" offline assertions passed (no game process)");}
+    static int rp(int mode,int v,int ir,int mat,int cld,boolean night,boolean drop,int x,boolean frame){
+        return Render.pixel(mode,v,ir,mat,cld,night,drop,x,50,200,100,frame,1_700_000_000L);
+    }
+    static void imaging(){
+        // Hemisphere-opposite seasons at the exact same local solar time (UTC shifted by integer days).
+        long dayBase=java.time.Instant.parse("2026-01-05T04:00:00Z").getEpochSecond();
+        long jan=dayBase,jul=dayBase+181L*86_400L;
+        double bjSummer=Earth.surfaceK(39.9,116.4,jul),bjWinter=Earth.surfaceK(39.9,116.4,jan);
+        t(bjSummer>bjWinter+15,"NH land summer warmer than winter by >15 K at identical local time");
+        double shSummer=Earth.surfaceK(-35.0,18.4,jan),shWinter=Earth.surfaceK(-35.0,18.4,jul);
+        t(shSummer>shWinter,"SH seasonal cycle is opposite to NH at identical local time");
+        // Diurnal cycle: 14:30 local warmer than 03:00 local at same date.
+        long local1430=java.time.Instant.parse("2026-06-10T05:30:00Z").getEpochSecond();
+        long local0300=java.time.Instant.parse("2026-06-10T18:00:00Z").getEpochSecond();
+        t(Earth.surfaceK(39.9,116.4,local1430)>Earth.surfaceK(39.9,116.4,local0300)+9,"land diurnal cycle warmer at 14:30 than 03:00 local");
+        // Ocean diurnal range much smaller than land diurnal range.
+        double oceanRange=Math.abs(Earth.surfaceK(39.9,140.0,local1430)-Earth.surfaceK(39.9,140.0,local0300));
+        t(oceanRange<4.5,"ocean diurnal temperature range is small (<4.5 K), got "+oceanRange);
+
+        // Find a thin cirrus sample over ocean and a thick convective tower sample from the real model.
+        long utcC=java.time.Instant.parse("2026-05-15T04:00:00Z").getEpochSecond();
+        double cirLat=0,cirLon=0,towLat=0,towLon=0;Earth.CloudModel cir=null,tow=null;
+        for(int lat=-64;lat<=64&&cir==null;lat+=2)for(int lon=-180;lon<180;lon+=2){
+            if(Earth.land(lat,lon))continue;
+            var cm=Earth.cloudModel(lat,lon,utcC);
+            if(Geo.sunUp(lat,lon,utcC)>0.5&&cm.cirrusCover()>0.5&&cm.lowCover()<0.12&&cm.towerCover()<0.02&&cm.optical()<0.35&&cm.optical()>0.04){cir=cm;cirLat=lat;cirLon=lon;break;}
+        }
+        t(cir!=null,"model produces translucent cirrus veil patches without thick low cloud (daytime)");
+        for(int lat=-55;lat<=65&&tow==null;lat+=2)for(int lon=-180;lon<180;lon+=2){
+            if(Geo.sunUp(lat,lon,utcC)<=0.5)continue;
+            var cm=Earth.cloudModel(lat,lon,utcC);
+            if(cm.towerCover()>0.3&&cm.optical()>3.0){tow=cm;towLat=lat;towLon=lon;break;}
+        }
+        t(tow!=null,"model produces localized cumulonimbus towers");
+
+        int seaLevel=64,mat=1;double lum=40;
+        int cirPacked=Earth.sampleScene(cirLat,cirLon,seaLevel,seaLevel,mat,lum,0,0,utcC);
+        int towPacked=Earth.sampleScene(towLat,towLon,seaLevel,seaLevel,mat,lum,0,0,utcC);
+        int cirVis=cirPacked>>16,cirIr=(cirPacked>>8)&255,cirCld=cirPacked&255;
+        int towVis=towPacked>>16,towIr=(towPacked>>8)&255;
+        t(Math.exp(-cir.optical())>0.70,"thin cirrus transmits >70% visible light to ground (semi-transparent), optical="+cir.optical());
+        int towCld=towPacked&255;
+        t(cirCld>=0&&cirCld<=254&&cirCld<towCld,"thin cirrus opacity byte is below thick convective cloud opacity byte: cir="+cirCld+" tow="+towCld);
+        t(towVis>cirVis+40,"thick convective clouds are much brighter than faint cirrus in visible: tow="+towVis+" cir="+cirVis);
+        t(towIr>cirIr+35,"cumulonimbus tops are colder (brighter in IR) than cirrus veil: towIr="+towIr+" cirIr="+cirIr);
+
+        // Thin cirrus over warm ground produces a clear IR cooling brightening vs clear sky baseline.
+        double groundK=Earth.surfaceK(cirLat,cirLon,utcC);
+        int clearIr=(int)Math.round(Math.clamp((305.0-groundK)/113.0*205.0+35.0,0,252));
+        t(cirIr>clearIr+8,"thin cirrus is visibly cold/bright in IR despite faint visible signal: cirIr="+cirIr+" clearIr="+clearIr);
+
+        // Game rain/thunder boosts convective towers in the regional model.
+        double dryTowers=0,wetTowers=0;
+        for(int lat=-20;lat<=20;lat+=4)for(int lon=-180;lon<180;lon+=4){
+            dryTowers+=Earth.cloudModel(lat,lon,utcC,0,0).towerCover();
+            wetTowers+=Earth.cloudModel(lat,lon,utcC,1.6,1.4).towerCover();
+        }
+        t(wetTowers>dryTowers*1.3+5,"game rain/thunder boost increases convective cloud cover: dry="+dryTowers+" wet="+wetTowers);
+
+        // Lava heat anomaly maps to jet-black in cold=white IR polarity, and elevation lapse rate cools mountain pixels.
+        int lavaPacked=Earth.sampleScene(20.0,-155.0,seaLevel,seaLevel,3,20,0,0,utcC);
+        t(((lavaPacked>>8)&255)<15,"hot lava anomaly is dark hot-spot in IR, got "+((lavaPacked>>8)&255));
+        double clearMountainLat=0,clearMountainLon=0;boolean foundClear=false;
+        for(int lat=-70;lat<=70&&!foundClear;lat+=5)for(int lon=-180;lon<180;lon+=5){
+            if(Earth.cloudModel(lat,lon,utcC).optical()<0.005){clearMountainLat=lat;clearMountainLon=lon;foundClear=true;break;}
+        }
+        int lowIr=(Earth.sampleScene(clearMountainLat,clearMountainLon,64,64,0,60,0,0,utcC)>>8)&255;
+        int highIr=(Earth.sampleScene(clearMountainLat,clearMountainLon,1064,64,0,60,0,0,utcC)>>8)&255;
+        t(highIr>lowIr+8,"6.5 K/km environmental lapse rate cools 1 km higher ground (brighter in IR): low="+lowIr+" high="+highIr);
+        t(Earth.cloudModel(Double.NaN,10,utcC).cover()==0,"NaN latitude safely returns clear cloud model");
+
+        // Spatial smoothness regression (prevents epoch-times-latitude shear tearing and sub-pixel aliasing):
+        // across the wind-reversal transition latitudes (10..35 deg) adjacent 4 km pixels must vary smoothly.
+        double sumCoverDelta=0,sumOptDelta=0;int samples=0;
+        var deltas=new ArrayList<Double>();
+        long[] times={utcC,utcC+86_400L*90,utcC-86_400L*120};
+        for(long tm:times)for(int lat10=100;lat10<=350;lat10+=3)for(int lon10=-1800;lon10<1800;lon10+=137){
+            double la=lat10/10.0,lo=lon10/10.0;
+            var cm1=Earth.cloudModel(la,lo,tm);
+            var cm2=Earth.cloudModel(la+0.036,lo+0.036,tm);
+            double dc=Math.abs(cm1.cover()-cm2.cover()),dopt=Math.abs(cm1.optical()-cm2.optical());
+            sumCoverDelta+=dc;sumOptDelta+=dopt;deltas.add(dc);samples++;
+        }
+        Collections.sort(deltas);
+        double p995=deltas.get((int)(deltas.size()*0.995));
+        t(sumCoverDelta/samples<0.05,"mean adjacent-pixel cloud cover delta is smooth (<0.05): "+sumCoverDelta/samples);
+        t(p995<0.35,"99.5% of adjacent-pixel cover deltas <0.35 (no comb tearing, smooth slopes allowed): p99.5="+p995);
+        t(sumOptDelta/samples<0.35,"mean adjacent-pixel optical depth delta stays bounded (<0.35): "+sumOptDelta/samples);
+
+        // APT sync tracking stability regression: sharp coastline-like edge must stay aligned line-to-line without 0/1 shift toggling.
+        var trackScan=new Images.Scan(BlockPos.ZERO,utcC,"APT",0.5,false,null,4,30.0,110.0,80);
+        trackScan.rowNight[0]=false;
+        for(int r=0;r<80;r++){
+            trackScan.rowNight[r]=false;
+            for(int c=0;c<Apt.VIDEO;c++)trackScan.a[r][c]=(byte)(c<450?30:230);
+            trackScan.row=r;
+            trackScan.decodeRow(20.0,utcC+r);
+        }
+        int minEdge=Integer.MAX_VALUE,maxEdge=Integer.MIN_VALUE;int locked=0;
+        for(int r=0;r<80;r++){
+            if(!trackScan.ok[r])continue;
+            locked++;
+            for(int c=1;c<Apt.VIDEO-1;c++){
+                if(Byte.toUnsignedInt(trackScan.a[r][c-1])<130&&Byte.toUnsignedInt(trackScan.a[r][c])>=130){minEdge=Math.min(minEdge,c);maxEdge=Math.max(maxEdge,c);break;}
+            }
+        }
+        t(locked>=75,"APT tracking keeps lock at moderate SNR 20 dB: locked="+locked);
+        t(maxEdge-minEdge<=2,"tracked sync shift does not toggle pixel alignment between rows: edge range="+(maxEdge-minEdge)+" cols");
+    }
+    static void rendering(){
+        // Clouds in false colour turn white, never bright blue or green.
+        int thick=rp(1,235,225,1,254,false,false,50,false);
+        t(((thick>>16)&255)>242&&((thick>>8)&255)>242&&(thick&255)>242,"thick cloud over ocean renders pure white, got "+Integer.toHexString(thick));
+        int waterClear=rp(1,20,60,1,0,false,false,50,false);
+        int waterVeil=rp(1,40,70,1,90,false,false,50,false);
+        t((waterClear&255)>((waterClear>>16)&255)+60,"clear ocean false colour is deep blue");
+        t(((waterVeil>>16)&255)>((waterClear>>16)&255)+35,"thin cloud veil blends white over blue water instead of saturated blue");
+        // Nighttime false colour is IR temperature enhancement (cold tops white, warm ground dark).
+        int nightCold=rp(1,40,232,4,200,true,false,50,false),nightWarm=rp(1,40,48,1,0,true,false,50,false);
+        t(((nightCold>>16)&255)>215,"night cold cloud top renders bright white");
+        t(((nightWarm>>16)&255)<90&&((nightWarm>>8)&255)<100,"night warm surface renders dark slate, not material green/blue");
+        // Thermal palette: warmer than 0x792248 and 0x602B82; none of the legacy purple/magenta hint colours appear anywhere.
+        for(int mode=0;mode<3;mode++)for(int v:new int[]{0,50,120,250,255})for(int ir:new int[]{40,150,240,255})for(int m:new int[]{0,1,4,7})for(int c:new int[]{0,120,254,255}){
+            for(boolean drop:new boolean[]{false,true}){
+                int p=rp(mode,v,ir,m,c,false,drop,50,true);
+                t(p!=0x792248&&p!=0x602B82,"legacy purple/magenta colours removed");
+            }
+        }
+        int unloaded=rp(1,255,255,0,255,false,false,50,false);
+        t(((unloaded>>16)&255)>=18&&((unloaded>>16)&255)<45,"unloaded chunk renders subtle dark slate");
+        int digLoss=rp(1,255,255,Render.DIGITAL_LOSS_MAT,255,false,false,50,false);
+        t(((digLoss>>16)&255)<60,"digital segment loss renders dark noisy flecks");
+
+        // APT frame bars: Sync A bright/dark vertical bars, Sync B inverted, telemetry wedge steps, dropped line black across bars.
+        int sA0=rp(0,120,120,0,0,false,false,0,true),sA1=rp(0,120,120,0,0,false,false,1,true);
+        t(((sA0>>16)&255)>200&&((sA1>>16)&255)<50,"Sync A alternates bright/dark bars");
+        int sB0=rp(0,120,120,0,0,false,false,189,true),sB1=rp(0,120,120,0,0,false,false,190,true);
+        t(((sB0>>16)&255)>200&&((sB1>>16)&255)<50,"Sync B half-period shifted relative to Sync A");
+        var wedges=new java.util.HashSet<Integer>();
+        for(int y=0;y<100;y++)wedges.add(Render.pixel(0,0,0,0,0,false,false,197,y,200,100,true,1_700_000_000L));
+        t(wedges.size()>=6,"telemetry calibration wedge strip has >=6 distinct grey levels, got "+wedges.size());
+        int dropOnSync=rp(0,200,200,0,0,false,true,0,true);
+        t(((dropOnSync>>16)&255)<50,"APT dropped line blacks out sync strip too (classic black dropout streak)");
+    }
+    static void scanAndTransfer() throws Exception {
+        // Preview dimension aspect preservation and bounds.
+        int[] pd=Images.previewDims(3_636_000,1_332_000);
+        t(pd[0]>=32&&pd[0]<=320&&pd[1]>=24&&pd[1]<=180,"preview dims inside limits");
+        t(Math.abs((double)pd[0]/pd[1] - 3_636_000.0/1_332_000.0)<0.05,"preview preserves ground swath aspect ratio: "+pd[0]+"x"+pd[1]);
+        int[] tall=Images.previewDims(1_000_000,100_000_000);
+        t(tall[1]==180&&tall[0]>=32,"extreme tall strip clamps height without collapsing width");
+
+        // GEO sector north-up orientation and west-left/east-right ordering.
+        var geoScan=new Images.Scan(BlockPos.ZERO,1_700_000_000L,"HRIT",0.5,true,null,5,0,0,360);
+        t(geoScan.rows()==360,"custom passLines respected in Scan");
+        t(geoScan.groundLatLon(0,450)[0]>geoScan.groundLatLon(359,450)[0]+5,"HRIT row 0 is north of last row (north-up, not inverted)");
+        t(geoScan.groundLatLon(180,0)[1]<geoScan.groundLatLon(180,908)[1],"HRIT left column west of right column");
+        t(Images.pixelMetres("HRIT")==3000.0,"HRIT sector pixel spacing 3 km");
+
+        // Mid-row column resumption: pre-existing tail bytes beyond col=300 must be overwritten.
+        var resumeScan=new Images.Scan(BlockPos.ZERO,1_700_000_000L,"APT",0.05,false,null,4,39.9,116.4,60);
+        resumeScan.startMillis=System.currentTimeMillis()-3_600_000L;
+        resumeScan.col=300;
+        resumeScan.a[0][908]=0;resumeScan.a[0][450]=0;
+        resumeScan.advance(null,t->30.0,5_000_000_000L);
+        t(resumeScan.full()&&resumeScan.col==0,"scan resumed from mid-row completes all rows and resets column cursor");
+        t(resumeScan.a[0][908]==Signal.MISSING&&resumeScan.a[0][450]==Signal.MISSING,"columns 300..908 of partially scanned row were sampled, not skipped");
+        var budgetScan=new Images.Scan(BlockPos.ZERO,1_700_000_000L,"APT",0.05,false,null,4,39.9,116.4,60);
+        budgetScan.startMillis=System.currentTimeMillis()-3_600_000L;
+        budgetScan.advance(null,t->30.0,200_000L);
+        t(budgetScan.row<budgetScan.totalRows&&budgetScan.col%32==0&&budgetScan.col<=Apt.VIDEO,"small budget slices rows by 32 columns and stops before completing all rows: row="+budgetScan.row+" col="+budgetScan.col);
+
+        // Box-filter downsample averages source blocks (LRPT has no APT side bars so pure pixel values checked).
+        var ds=new Images.Scan(BlockPos.ZERO,1_700_000_000L,"LRPT",0.5,false,null,4,0,0,120);
+        for(int r=0;r<120;r++){ds.ok[r]=true;ds.rowNight[r]=false;for(int c=0;c<Apt.VIDEO;c++){ds.a[r][c]=(byte)(c<Apt.VIDEO/2?40:200);ds.b[r][c]=(byte)90;ds.cld[r][c]=0;ds.m[r][c]=4;}}
+        var prod=ds.decode("fixture");
+        t(prod.valid(),"decoded preview Product is valid");
+        int leftG=Byte.toUnsignedInt(prod.visible()[prod.width()/4]),rightG=Byte.toUnsignedInt(prod.visible()[prod.width()*3/4]);
+        t(Math.abs(leftG-40)<=2&&Math.abs(rightG-200)<=2,"box-average preserves smooth block levels: left="+leftG+" right="+rightG);
+        // Dropped source rows majority -> preview row dropped flag and black-bar pixel.
+        for(int r=0;r<10;r++)ds.ok[r]=false;
+        var prodDrop=ds.decode("fixture");
+        t(prodDrop.dropped().charAt(0)=='1'&&prodDrop.missingRows()>=1,"dropped source rows mark preview dropped flag");
+        int dp=prodDrop.pixel(0,prodDrop.width()/2,0);
+        t(((dp>>16)&255)<50,"dropped preview row renders dark streak");
+
+        // Legacy 80x80 JSON without cloud/night/width/height deserializes cleanly and stays usable.
+        StringBuilder vj=new StringBuilder("[");
+        for(int i=0;i<6400;i++){if(i>0)vj.append(',');vj.append(i%250);}
+        vj.append(']');
+        String legacyJson="{\"id\":\""+UUID.randomUUID()+"\",\"sat\":\"NOAA-19\",\"utc\":1700000000,\"missingRows\":0,\"missingPixels\":0,\"visible\":"+vj+",\"infrared\":"+vj+",\"land\":"+vj+",\"dropped\":\""+"0".repeat(80)+"\",\"downlink\":\"APT\",\"fecInfo\":\"legacy\"}";
+        var legacyP=Protocol.JSON.fromJson(legacyJson,Images.Product.class);
+        t(legacyP!=null&&legacyP.valid()&&legacyP.width()==80&&legacyP.height()==80,"legacy gallery JSON normalizes via compact constructor");
+        t(legacyP.pixel(1,40,40)!=0,"legacy product renders non-zero pixel");
+
+        // Round-trip new Product JSON through Gson.
+        var roundP=Protocol.JSON.fromJson(Protocol.JSON.toJson(prod),Images.Product.class);
+        t(roundP.valid()&&roundP.width()==prod.width()&&roundP.height()==prod.height(),"new Product JSON round-trip preserves dimensions");
+        t(roundP.pixel(1,prod.width()/3,prod.height()/3)==prod.pixel(1,prod.width()/3,prod.height()/3),"round-trip pixel rendering identical");
+
+        // Binary pack -> split -> shuffled/duplicated chunks -> assemble -> unpack -> fromParts.
+        byte[] c0=new byte[prod.width()*prod.height()],c1=c0.clone(),c2=c0.clone(),c3=c0.clone();
+        System.arraycopy(prod.visible(),0,c0,0,c0.length);System.arraycopy(prod.infrared(),0,c1,0,c1.length);
+        System.arraycopy(prod.land(),0,c2,0,c2.length);System.arraycopy(prod.cloud(),0,c3,0,c3.length);
+        byte[] packed=ImageTransfer.pack(c0,c1,c2,c3);
+        var parts=ImageTransfer.split(packed);
+        t(parts.size()<=ImageTransfer.MAX_PARTS&&packed.length<ImageTransfer.CHUNK_BYTES*ImageTransfer.MAX_PARTS,"packed image splits into bounded part count: "+parts.size());
+        String metaJson=Protocol.JSON.toJson(prod.meta());
+        t(metaJson.length()<ImageTransfer.MAX_META_CHARS,"image meta JSON fits 4096-char field: "+metaJson.length());
+        var assembler=new ImageTransfer.Assembler();
+        String tx="test-transfer-1";
+        // Deliver in reverse order (non-final parts all full CHUNK_BYTES so order-independent works).
+        ImageTransfer.Assembly lastAsm=ImageTransfer.Assembly.WAITING;
+        for(int i=parts.size()-1;i>=0;i--){
+            lastAsm=assembler.accept(tx,metaJson,i,parts.size(),parts.get(i),1_000L);
+            // Duplicate delivery of an already-seen part must not corrupt assembly.
+            var dup=assembler.accept(tx,metaJson,i,parts.size(),parts.get(i),1_001L);
+            t(i>0?!lastAsm.complete()&&!dup.complete():true,"incomplete assembly waits for all parts (or completes only on final missing part)");
+        }
+        // The loop above completed at some iteration; run a clean sequential assembler to capture the completed Assembly object deterministically.
+        var asm2=new ImageTransfer.Assembler();
+        ImageTransfer.Assembly done=ImageTransfer.Assembly.WAITING;
+        for(int i=0;i<parts.size();i++)done=asm2.accept(tx,metaJson,i,parts.size(),parts.get(i),2_000L);
+        t(done.complete()&&asm2.pendingCount()==0,"complete assembly returns packed bytes and clears slot");
+        var unpacked=ImageTransfer.unpack(done.packed(),4*c0.length);
+        var rebuilt=Images.fromParts(Protocol.JSON.fromJson(metaJson,Images.ImageMeta.class),unpacked);
+        t(rebuilt!=null&&rebuilt.valid(),"fromParts rebuilds valid Product from meta+planes");
+        t(Arrays.equals(rebuilt.visible(),c0)&&Arrays.equals(rebuilt.infrared(),c1)&&Arrays.equals(rebuilt.land(),c2)&&Arrays.equals(rebuilt.cloud(),c3),"all 4 channels byte-identical after zlib pack/unpack");
+
+        // Negative/boundary checks for assembler and decompressor.
+        t(rejectAssembler(a->a.accept("tx2",metaJson,0,2,new byte[100],0)),"non-final short chunk rejected");
+        t(rejectAssembler(a->a.accept("tx2",metaJson,2,2,new byte[ImageTransfer.CHUNK_BYTES],0)),"part index >= total rejected");
+        t(rejectAssembler(a->{a.accept("tx3",metaJson,0,2,new byte[ImageTransfer.CHUNK_BYTES],0);a.accept("tx3","{\"different\":1}",1,2,new byte[10],1);}),"mismatched meta for same transfer id rejected");
+        var asmT=new ImageTransfer.Assembler();
+        asmT.accept("tx4",metaJson,0,3,new byte[ImageTransfer.CHUNK_BYTES],0);
+        asmT.accept("tx4","{\"fresh\":1}",1,2,new byte[ImageTransfer.CHUNK_BYTES],ImageTransfer.TIMEOUT_MS+50);
+        t(asmT.pendingCount()==1,"timed-out stale parts evicted so same transfer id can start fresh without header conflict");
+        t(rejectIO(()->ImageTransfer.unpack(new byte[]{1,2,3,4},400)),"garbage deflate bytes rejected with IOException");
+        byte[] bomb=ImageTransfer.pack(new byte[20_000],new byte[20_000],new byte[20_000],new byte[20_000]);
+        t(rejectIO(()->ImageTransfer.unpack(bomb,40_000)),"oversized decompression output rejected instead of OOM/overflow");
+
+        // Real Minecraft RegistryFriendlyByteBuf wire codec round-trip and readByteArray cap enforcement.
+        var regAccess=(net.minecraft.core.RegistryAccess)java.lang.reflect.Proxy.newProxyInstance(OfflineChecks.class.getClassLoader(),new Class<?>[]{net.minecraft.core.RegistryAccess.class},(p,m,args)->Optional.empty());
+        var buf=new net.minecraft.network.RegistryFriendlyByteBuf(io.netty.buffer.Unpooled.buffer(),regAccess);
+        try{
+            byte[] wireData=new byte[ImageTransfer.CHUNK_BYTES];new SplittableRandom(5).nextBytes(wireData);
+            var pkt=new Protocol.ImageChunk("wire-transfer-1",metaJson,0,2,wireData);
+            Protocol.ImageChunk.CODEC.encode(buf,pkt);
+            var dec=Protocol.ImageChunk.CODEC.decode(buf);
+            t(dec.transfer().equals(pkt.transfer())&&dec.part()==0&&dec.total()==2&&Arrays.equals(dec.data(),wireData),"Protocol.ImageChunk wire codec round-trip byte-identical");
+            t(buf.readableBytes()==0,"wire codec consumed exact byte count");
+
+            byte[] oversize=new byte[ImageTransfer.CHUNK_BYTES+1];
+            var badPkt=new Protocol.ImageChunk("wire-oversize",metaJson,1,2,oversize);
+            Protocol.ImageChunk.CODEC.encode(buf,badPkt);
+            boolean threw=false;
+            try{Protocol.ImageChunk.CODEC.decode(buf);}catch(RuntimeException ex){threw=true;}
+            t(threw,"readByteArray cap rejects oversized wire payload > CHUNK_BYTES");
+        }finally{buf.release();}
+        diskGalleryChecks();
+    }
+
+    static void diskGalleryChecks() throws Exception {
+        Path tmp=Files.createTempDirectory("wxsat-gallery-test");
+        try{
+            var scan=new Images.Scan(BlockPos.ZERO,1_700_000_000L,"APT",0.05,false,null,4,39.9,116.4,60);
+            for(int r=0;r<60;r++){scan.ok[r]=true;scan.rowNight[r]=false;for(int c=0;c<Apt.VIDEO;c++){scan.a[r][c]=(byte)(30+c*200/Apt.VIDEO);scan.b[r][c]=(byte)(60+c*170/Apt.VIDEO);scan.cld[r][c]=(byte)(c%3==0?200:0);scan.m[r][c]=(byte)(c<Apt.VIDEO/3?1:4);}}
+            var prod=scan.decode("NOAA-19");
+            t(scan.writeAllPngs(tmp,prod.id()),"writeAllPngs succeeded");
+            for(String suffix:new String[]{".png","_gray.png","_ir.png"}){
+                Path p=tmp.resolve(prod.id()+suffix);
+                t(Files.isRegularFile(p),"full-res PNG exists: "+suffix);
+                BufferedImage bi=ImageIO.read(p.toFile());
+                t(bi!=null&&bi.getWidth()==Apt.VIDEO&&bi.getHeight()==60,"full-res PNG dimensions 909x60 for "+suffix);
+            }
+            BufferedImage mainImg=ImageIO.read(tmp.resolve(prod.id()+".png").toFile());
+            t(((mainImg.getRGB(0,0)>>16)&255)>180,"full-res PNG includes bright APT sync bar at x=0");
+            t(!Files.exists(tmp.resolve(prod.id()+".json")),"saveToDir not called yet, no JSON committed");
+            t(Images.saveToDir(tmp,prod,0),"saveToDir keep=0 succeeds for first product");
+
+            // Save 20 distinct products with keep=0: nothing auto-deleted.
+            UUID ownerId=UUID.randomUUID();
+            List<UUID> ids=new ArrayList<>();ids.add(UUID.fromString(prod.id()));
+            for(int i=1;i<20;i++){
+                UUID pid=UUID.randomUUID();ids.add(pid);
+                var p2=new Images.Product(pid.toString(),"NOAA-19",1_700_000_000L+i,prod.missingRows(),prod.missingPixels(),prod.visible(),prod.infrared(),prod.land(),prod.cloud(),prod.dropped(),prod.night(),prod.width(),prod.height(),prod.metresPerPixelX(),prod.metresPerPixelY(),prod.downlink(),prod.fecInfo());
+                t(scan.writeAllPngs(tmp,pid.toString()),"PNGs written for product "+i);
+                t(Images.saveToDir(tmp,p2,0),"saveToDir keep=0 succeeds for "+i);
+            }
+            Files.writeString(tmp.resolve("notes.json"),"player note, not a scan");
+            Files.writeString(tmp.resolve("user-data.png"),"not ours");
+            try(var ls=Files.list(tmp)){
+                long jsonCount=ls.filter(q->q.getFileName().toString().endsWith(".json")&&!q.getFileName().toString().equals("notes.json")).count();
+                t(jsonCount==20,"keep=0 retains all 20 gallery JSONs (pagination has real history), got "+jsonCount);
+            }
+            // Explicit positive cap prunes only verified UUID-named files and never leaves orphan PNGs or deletes foreign files.
+            t(Images.saveToDir(tmp,prod,3),"keep=3 save succeeds");
+            try(var ls=Files.list(tmp)){
+                var all=ls.toList();
+                long uuidJsons=all.stream().filter(q->q.getFileName().toString().endsWith(".json")&&!q.getFileName().toString().equals("notes.json")).count();
+                t(uuidJsons==3,"keep=3 caps UUID gallery JSONs to 3, got "+uuidJsons);
+                for(Path q:all){
+                    String name=q.getFileName().toString();
+                    if(name.endsWith(".png")&&!name.equals("user-data.png")){
+                        String base=name.substring(0,name.lastIndexOf(".png"));
+                        if(base.endsWith("_gray"))base=base.substring(0,base.length()-5);
+                        if(base.endsWith("_ir"))base=base.substring(0,base.length()-3);
+                        t(Files.exists(tmp.resolve(base+".json")),"no orphan PNG left behind: "+name);
+                    }
+                }
+            }
+            t(Files.exists(tmp.resolve("notes.json"))&&Files.exists(tmp.resolve("user-data.png")),"foreign non-UUID files never deleted by gallery retention");
+
+            // Path traversal or non-UUID product id rejected before touching disk.
+            var evil=new Images.Product("../escape-outside", "x", 1L, 0,0,prod.visible(),prod.infrared(),prod.land(),prod.cloud(),prod.dropped(),prod.night(),prod.width(),prod.height(),4000,4000,"APT","");
+            t(!Images.saveToDir(tmp,evil,0),"non-UUID/path-traversal product id rejected");
+            t(!Files.exists(tmp.getParent().resolve("escape-outside.json")),"no file written outside gallery directory");
+        }finally{
+            try(var walk=Files.walk(tmp)){for(Path p:walk.sorted(Comparator.reverseOrder()).toList())Files.deleteIfExists(p);}
+        }
+    }
+    @FunctionalInterface interface AsmAction{void run(ImageTransfer.Assembler a)throws Exception;}
+    static boolean rejectAssembler(AsmAction act){
+        try{act.run(new ImageTransfer.Assembler());return false;}catch(IllegalArgumentException ex){return true;}catch(Exception ex){return false;}
+    }
+    @FunctionalInterface interface IoAction{void run()throws Exception;}
+    static boolean rejectIO(IoAction act){
+        try{act.run();return false;}catch(java.io.IOException|IllegalArgumentException ex){return true;}catch(Exception ex){return false;}
+    }
+    public static void main(String[] args) throws Exception{orbit();circuits();signal();recordingRules();imaging();rendering();scanAndTransfer();System.out.println("HamRadio-wxsat: "+checks+" offline assertions passed (no game process)");}
 }

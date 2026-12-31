@@ -19,17 +19,22 @@ import java.awt.image.BufferedImage;
 import java.io.InputStream;
 
 /**
- * 真实地球底图与云场。
+ * 真实地球陆海底图、多层云物理模型与地表温度。
  *
  * <p>陆地来自 Natural Earth 110m（公有领域）栅格化后的 8192×4096 掩膜，
  * 按等距圆柱投影存放，读入后压成 33.5 Mbit 的位图（4 MB 堆内存）。
- * 云场是按时间缓慢漂移的分形噪声，跟真实天气无关，只保证同一时刻、
- * 同一坐标在不同机器上算出同一个值。
+ * 云场用域扭曲分形噪声模拟锋面/气旋、ITCZ、副热带高压与对流单体，分出低云/层云、
+ * 薄卷云和积雨云塔三种光学与高度特性，并支持传入地面雨雪/雷暴强度做局部对流增强。
+ * 同一时刻、同一坐标与天气输入在不同机器上算出完全相同的值。
  */
 public final class Earth {
     private static final int W = 8192;
     private static final int H = 4096;
     private static volatile long[] bits;
+
+    /** Cloud layer summary: geometric cover 0..1, extinction optical depth, cloud albedo, mean layer temperature drop below ground (K). */
+    public record CloudModel(double cover, double optical, double visAlbedo, double tempDropK,
+                             double lowCover, double cirrusCover, double towerCover) {}
 
     private Earth() {}
 
@@ -91,6 +96,7 @@ public final class Earth {
     }
 
     private static double noise(double x, double y, int seed) {
+        if (!Double.isFinite(x) || !Double.isFinite(y)) return 0.5;
         int xi = (int) Math.floor(x), yi = (int) Math.floor(y);
         double fx = x - xi, fy = y - yi;
         fx = fx * fx * (3 - 2 * fx);
@@ -100,45 +106,173 @@ public final class Earth {
         return (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy;
     }
 
-    private static double fbm(double x, double y) {
-        double sum = 0, amp = 0.5, f = 1;
-        for (int o = 0; o < 5; o++) {
-            sum += noise(x * f, y * f, o * 71 + 13) * amp;
+    /**
+     * Band-limited fbm with 3 octaves (f = 1, 2, 4): highest octave keeps cloud features >= ~12 km across,
+     * well above the 3-4 km pixel footprint so sub-pixel clouds blend as cover instead of aliasing into salt-and-pepper noise.
+     */
+    private static double fbm(double x, double y, int salt) {
+        double sum = 0, amp = 0.5714, f = 1; // normalized weights 4/7, 2/7, 1/7 -> mean 0.5, range 0..1
+        for (int o = 0; o < 3; o++) {
+            sum += noise(x * f, y * f, salt + o * 71 + 13) * amp;
             amp *= 0.5;
-            f *= 2.1;
+            f *= 2.0;
         }
         return sum;
     }
 
-    /**
-     * 云量 0..1。按纬度带做了气候加权：赤道辐合带和多雨带云多，
-     * 副热带高压带（撒哈拉、澳洲中部）云少。
-     */
-    public static double cloud(double lat, double lon, long utc) {
-        double band = 0.55
-                + 0.30 * Math.exp(-Math.pow((Math.abs(lat) - 3) / 11.0, 2))
-                + 0.22 * Math.exp(-Math.pow((Math.abs(lat) - 55) / 14.0, 2))
-                - 0.35 * Math.exp(-Math.pow((Math.abs(lat) - 26) / 9.0, 2));
-        double sx = lon * 1.6 + utc / 6000.0;
-        double sy = lat * 1.6;
-        double v = fbm(sx, sy) * 0.85 + fbm(sx * 4, sy * 4) * 0.15;
-        double d = (v - (1 - band)) * 4.2;
-        return Math.clamp(d, 0, 1);
+    private static double smoothstep(double e0, double e1, double x) {
+        double t = Math.clamp((x - e0) / (e1 - e0), 0, 1);
+        return t * t * (3 - 2 * t);
     }
 
-    /** 地表反照率，可见光通道用。 */
+    /** Effective geometric cloud cover 0..1 (fractional cloud amount, not optical thickness). */
+    public static double cloud(double lat, double lon, long utc) {
+        return cloudModel(lat, lon, utc, 0, 0).cover();
+    }
+
+    public static CloudModel cloudModel(double lat, double lon, long utc) {
+        return cloudModel(lat, lon, utc, 0, 0);
+    }
+
+    /**
+     * Multi-layer cloud physics:
+     * <ul>
+     *   <li>Domain-warped fbm bends frontal bands into cyclonic eddies; wind drift direction flips with latitude (trade winds west, westerlies east).</li>
+     *   <li>Low/frontal deck: optical depth ~3.4 per unit cover, albedo ~0.62, tops ~10-14 K below ground.</li>
+     *   <li>Thin cirrus veil: broad and shifted slightly east of fronts, optical depth only ~0.3 per unit cover (translucent in visible, high/cold in IR).</li>
+     *   <li>Convective cumulonimbus towers: sparse small cells, optical depth ~8.5 (opaque, bright white), tops ~85 K below ground (colder with thunderstorms).</li>
+     * </ul>
+     */
+    public static CloudModel cloudModel(double lat, double lon, long utc, double rainBoost, double thunderBoost) {
+        if (!Double.isFinite(lat) || !Double.isFinite(lon)) return new CloudModel(0, 0, 0.6, 0, 0, 0, 0);
+        lat = Math.clamp(lat, -90, 90);
+        lon = Math.IEEEremainder(lon, 360.0);
+        double rb = Double.isFinite(rainBoost) ? Math.clamp(rainBoost, 0, 2) : 0;
+        double tb = Double.isFinite(thunderBoost) ? Math.clamp(thunderBoost, 0, 2) : 0;
+        if (tb > 0.1) rb = Math.max(rb, 0.9 + 0.4 * tb);
+
+        double absLat = Math.abs(lat);
+        double windDir = Math.clamp((absLat - 23.0) / 12.0, -1.0, 1.0);
+        // Bounded advection: uniform eastward drift for continuity plus bounded sinusoidal wind-band phase offset.
+        // Never multiply a latitude-dependent velocity by raw UNIX epoch seconds (that shears the field into sub-pixel stripes).
+        double drift = utc / 14_400.0;
+        double shear = 4.0 * windDir * Math.sin(utc / 9_000.0);
+        double u = lon * 0.9 + drift + shear;
+        double v = lat * 0.9;
+
+        double wx = (fbm(u * 0.5, v * 0.5, 11) - 0.5) * 1.7;
+        double wy = (fbm(u * 0.5 + 41.3, v * 0.5 - 27.8, 12) - 0.5) * 1.7;
+        double wu = u + wx, wv = v + wy;
+
+        double decl = Geo.solarDeclinationDeg(utc);
+        double itczLat = 4.5 + decl * 0.20;
+        double it = Math.exp(-Math.pow((lat - itczLat) / 9.0, 2));
+        double storm = Math.exp(-Math.pow((absLat - 55) / 12.0, 2));
+        double subtrop = Math.exp(-Math.pow((absLat - 25) / 8.0, 2));
+        double bandActivity = Math.clamp(0.18 + 0.55 * it + 0.50 * storm - 0.45 * subtrop + 0.55 * rb, 0.04, 1.25);
+
+        // Low / stratiform / frontal deck: crisp elongated frontal cloud bands warped into cyclonic curves, with clear-sky gaps.
+        double frontField = 0.35 * fbm(wu * 1.05, wv * 1.05, 21) + 0.65 * noise(wu * 0.65 + 0.55 * wv, wv * 2.9, 22);
+        double loThresh = 0.62 - 0.22 * bandActivity;
+        double lowCover = smoothstep(loThresh, loThresh + 0.28, frontField);
+        double stratDeck = !land(lat, lon)
+                ? smoothstep(0.46, 0.78, fbm(u * 1.8, v * 1.8, 33)) * 0.40 * Math.exp(-Math.pow((absLat - 22) / 9.0, 2))
+                : 0;
+        lowCover = Math.clamp(Math.max(lowCover, stratDeck) + 0.12 * rb * fbm(u * 1.4, v * 1.4, 34) - 0.10 * subtrop, 0, 1);
+
+        // High thin cirrus shield (slightly shifted downwind/east of fronts).
+        double cirField = fbm(wu * 0.62 - 0.38, wv * 0.62 + 1.7, 44);
+        double cirrusCover = smoothstep(0.50, 0.86, cirField) * Math.clamp(0.10 + 0.85 * bandActivity - 0.1 * subtrop, 0, 1) * 0.85;
+
+        // Convective towers: wide smooth response relative to per-pixel gradient so cover never toggles 0<->1 between pixels.
+        double cbField = fbm(u * 2.2 + wx * 1.6, v * 2.2 + wy * 1.6, 55);
+        double cbThresh = 0.62 - 0.06 * it - 0.04 * storm - 0.14 * rb;
+        double towerCover = smoothstep(cbThresh, cbThresh + 0.32, cbField) * Math.clamp(1.1 - 1.05 * subtrop + 0.5 * rb, 0, 1);
+
+        double oLow = 3.4 * lowCover, oCir = 0.32 * cirrusCover, oTow = 8.5 * towerCover;
+        double optical = oLow + oCir + oTow;
+        double cover = Math.clamp(1 - (1 - lowCover) * (1 - 0.75 * cirrusCover) * (1 - 0.95 * towerCover), 0, 1);
+        double visAlbedo = optical > 1e-6 ? (0.62 * oLow + 0.26 * oCir + 0.90 * oTow) / optical : 0.6;
+
+        double dLow = 10.5 + 3.0 * Math.sin(Math.toRadians(absLat));
+        double dCir = 60.0 + 8.0 * it;
+        double dTow = 84.0 + 12.0 * Math.min(1, it) + 14.0 * Math.min(tb, 1.5);
+        double tempDropK = optical > 1e-6 ? (dLow * oLow + dCir * oCir + dTow * oTow) / optical : 0;
+        return new CloudModel(cover, optical, visAlbedo, tempDropK, lowCover, cirrusCover, towerCover);
+    }
+
+    /** 地表反照率（无云晴空）：海洋约 0.06，沙漠约 0.34，极地冰雪可达 0.7。 */
     public static double albedo(double lat, double lon) {
+        if (!Double.isFinite(lat) || !Double.isFinite(lon)) return 0.15;
         if (!land(lat, lon)) return 0.06;
         double dry = Math.exp(-Math.pow((Math.abs(lat) - 24) / 8.0, 2));
-        double polar = Math.max(0, (Math.abs(lat) - 62) / 20.0);
-        return Math.clamp(0.14 + 0.20 * dry + 0.55 * polar, 0.08, 0.85);
+        double polar = Math.clamp((Math.abs(lat) - 60) / 20.0, 0, 1);
+        return Math.clamp(0.15 + 0.20 * dry + 0.55 * polar, 0.08, 0.78);
     }
 
-    /** 地表温度 K，红外通道用。 */
+    /**
+     * 地表温度（K）：随纬度、半球季节（南半球反相、海洋热惯性削弱季节振幅）、地方太阳时昼夜温差
+     * （下午 14:30 前后最热、凌晨最冷，陆地温差大海洋小）变化。
+     */
     public static double surfaceK(double lat, double lon, long utc) {
-        double base = 291 - Math.pow(Math.abs(lat) / 90.0, 1.6) * 62;
-        if (!land(lat, lon)) base += 2;
-        base += 6 * (Geo.sunUp(lat, lon, utc));
-        return base;
+        if (!Double.isFinite(lat) || !Double.isFinite(lon)) return 288.0;
+        lat = Math.clamp(lat, -90, 90);
+        lon = Math.IEEEremainder(lon, 360.0);
+        boolean isLand = land(lat, lon);
+        double absLat = Math.abs(lat);
+        double base = 298 - 62 * Math.pow(absLat / 90.0, 1.55);
+        double days = utc / 86_400.0;
+        // cos peaks at day-of-year ~186 (early July NH land maximum after ~2-week lag behind June solstice).
+        double doy = ((days % 365.24) + 365.24) % 365.24;
+        double seasonPhase = 2 * Math.PI * (doy - 186.0) / 365.24;
+        double hemi = lat >= 0 ? 1.0 : -1.0;
+        double seaFactor = isLand ? 1.0 : 0.35;
+        double seasonAmp = (3.0 + 15.0 * Math.sin(Math.toRadians(absLat))) * seaFactor;
+        double season = Math.cos(seasonPhase) * hemi * seasonAmp;
+
+        double hour = ((utc / 3600.0) + lon / 15.0) % 24.0;
+        if (hour < 0) hour += 24.0;
+        double diurnalWave = Math.cos(2 * Math.PI * (hour - 14.5) / 24.0);
+        double diurnalAmp = (isLand ? 6.5 : 1.3) * (0.35 + 0.65 * Math.cos(Math.toRadians(absLat)));
+        return Math.clamp(base + season + diurnalWave * diurnalAmp, 185, 325);
+    }
+
+    /** Ground reflectance combining block material, luminance and climate albedo. */
+    static double sceneAlbedo(int mat, double lum, double lat, double lon) {
+        return switch (mat) {
+            case 1 -> 0.06;                                       // water
+            case 2 -> 0.78;                                       // snow
+            case 6 -> 0.55;                                       // ice
+            case 3 -> 0.10;                                       // lava
+            case 4 -> 0.12 + 0.08 * Math.clamp(lum / 255.0, 0, 1); // vegetation
+            case 5 -> 0.36;                                       // sand
+            default -> 0.5 * albedo(lat, lon) + 0.5 * Math.clamp(lum / 255.0 * 0.5, 0, 0.5);
+        };
+    }
+
+    /**
+     * Pure radiative-transfer pixel model. Returns packed {@code (vis << 16) | (ir << 8) | cloudByte},
+     * with each byte in 0..252 (never colliding with the 255 missing marker).
+     */
+    static int sampleScene(double lat, double lon, int sy, int seaLevel, int mat, double lum,
+                           double rainBoost, double thunderBoost, long utcSec) {
+        Earth.CloudModel cm = cloudModel(lat, lon, utcSec, rainBoost, thunderBoost);
+        double groundRefl = sceneAlbedo(mat, lum, lat, lon);
+        double transV = Math.exp(-cm.optical());
+        double refl = groundRefl * transV + cm.visAlbedo() * (1 - transV);
+        double sun = Geo.sunUp(lat, lon, utcSec);
+        int vis = (int) Math.round(Math.clamp(Math.pow(Math.clamp(refl, 0, 1), 0.85) * 250.0 * (0.05 + 0.95 * sun), 0, 250));
+
+        double groundK = surfaceK(lat, lon, utcSec) - Math.max(0, sy - seaLevel) * 0.0065;
+        if (mat == 3) groundK = Math.max(groundK, 620);
+        double emiss = 1 - Math.exp(-cm.optical() * 0.85);
+        double drop = Math.min(cm.tempDropK(), Math.max(0, groundK - 184));
+        double sceneK = groundK - drop * emiss;
+        if (mat == 3) sceneK = Math.max(sceneK, 600);
+        int ir = (int) Math.round(Math.clamp((305.0 - sceneK) / 113.0 * 205.0 + 35.0, 0, 252));
+
+        double alphaVis = (1 - transV) * (0.45 + 0.61 * cm.visAlbedo());
+        int cld = (int) Math.round(Math.clamp(alphaVis, 0, 1) * 254);
+        return (vis << 16) | (ir << 8) | cld;
     }
 }

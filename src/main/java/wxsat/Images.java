@@ -32,57 +32,113 @@ import net.minecraft.world.level.material.MapColor;
 import net.minecraft.world.level.storage.LevelResource;
 
 /**
- * 卫星成像：读 Minecraft 地形。
+ * 卫星成像：扫描行读取世界地表，叠加多层云物理、地表温度与太阳辐照，再经 APT/LRPT/HRIT 链路解码。
  *
- * <p>尺度按现实走：1 格 = 1 米。每颗星一幅图能拍多大由它自己的幅宽决定——
- * APT 909 像素 × 4 km、LRPT 909 × 3 km、HRIT 扇区 909 × 16 km。极轨成像逐行取该行时刻的
- * TLE 星下点位置与轨道航向，沿垂直轨道方向铺像素；按真实行速率推进（默认 0.5 秒/行）。
- * 静止轨道 HRIT 以观测站为中心截取可见扇区，在扫描周期内逐行铺出。
- *
- * <p>成像只通过非阻塞的 {@code getChunkNow} 读取当前已加载的区块，不在服务端 tick
- * 线程上同步生成未加载区块；未加载像素先按缺块处理，区块就绪后的下一次成像会正常采到。
- * 屏障、光源、结构空位这些没有地图色的方块一律跳过，往下找第一个有颜色的方块——这就是以前整块发黑的根因。
- *
- * <p>云是叠在地形上的：可见光按云量提亮，红外按云顶降温。地形、海岸线、
- * 昼夜都来自世界本身。
+ * <p>尺度：1 格 = 1 米。APT 909 像素 × 4 km 幅宽、LRPT 909 × 3 km、HRIT 局部扇区 909 × 3 km（北向上，
+ * 以静止卫星星下点为中心，不做地球曲率形变）。极轨按行时刻 TLE 星下点与轨道航向沿垂直方向铺像素，
+ * 默认按 0.5 秒/行采集 {@code pass_lines}（默认 360）行。预览图按真实地面幅宽比例生成（上限 320×180），
+ * 经二进制分块包发给客户端；服务端图库存储多模式全分辨率 PNG 与预览 JSON。
  */
 public final class Images {
-    static final int N = Signal.SIZE;
+    static final int LEGACY_N = Signal.SIZE;
     static final int LIMIT = 8;
-    /** 一次过境 120 行 ≈ 60 秒。 */
-    static final int ROWS = 120;
+    /** 默认极轨扫描行数（默认 0.5 秒/行 → 约 180 秒）。 */
+    static final int DEFAULT_ROWS = 360;
+    static final int MAX_PREVIEW_W = 320, MAX_PREVIEW_H = 180;
     static final int W = Apt.VIDEO;
+    private static final int MAX_STORED_JSON_BYTES = 4 * 1024 * 1024;
 
-    public record Product(String id, String sat, long utc, int missingRows, int missingPixels, byte[] visible, byte[] infrared, byte[] land, String dropped, String downlink, String fecInfo) {
+    public record Product(String id, String sat, long utc, int missingRows, int missingPixels,
+                          byte[] visible, byte[] infrared, byte[] land, byte[] cloud,
+                          String dropped, String night, int width, int height,
+                          double metresPerPixelX, double metresPerPixelY,
+                          String downlink, String fecInfo) {
         public Product {
+            if (id == null) id = "";
+            if (sat == null) sat = "";
             if (downlink == null) downlink = "APT";
             if (fecInfo == null) fecInfo = "";
+            if (height <= 0) height = dropped != null && !dropped.isEmpty() ? dropped.length() : LEGACY_N;
+            if (width <= 0 && visible != null && visible.length > 0 && visible.length % height == 0) width = visible.length / height;
+            if (width <= 0) width = LEGACY_N;
+            int n = width * height;
+            if (visible == null || visible.length != n) visible = filled(n);
+            if (infrared == null || infrared.length != n) infrared = filled(n);
+            if (land == null || land.length != n) land = new byte[n];
+            if (dropped == null || dropped.length() != height) dropped = repeat('0', height);
+            if (night == null || night.length() != height) night = repeat('0', height);
+            if (cloud == null || cloud.length != n) cloud = estimateCloud(visible, land);
+            if (!Double.isFinite(metresPerPixelX) || metresPerPixelX <= 0) metresPerPixelX = 4000;
+            if (!Double.isFinite(metresPerPixelY) || metresPerPixelY <= 0) metresPerPixelY = metresPerPixelX;
         }
-        public Product(String id, String sat, long utc, int missingRows, int missingPixels, byte[] visible, byte[] infrared, byte[] land, String dropped) {
-            this(id, sat, utc, missingRows, missingPixels, visible, infrared, land, dropped, "APT", "");
+
+        /** Legacy JSON constructor: 80×80 square arrays without cloud/night arrays. */
+        public Product(String id, String sat, long utc, int missingRows, int missingPixels,
+                       byte[] visible, byte[] infrared, byte[] land, String dropped, String downlink, String fecInfo) {
+            this(id, sat, utc, missingRows, missingPixels, visible, infrared, land, null, dropped, null, 0, 0, 4000, 4000, downlink, fecInfo);
         }
+
+        private static byte[] filled(int n) { byte[] b = new byte[n]; Arrays.fill(b, Signal.MISSING); return b; }
+        private static String repeat(char c, int n) { return String.valueOf(c).repeat(Math.max(0, n)); }
+        private static byte[] estimateCloud(byte[] vis, byte[] land) {
+            byte[] out = new byte[vis.length];
+            for (int i = 0; i < out.length; i++) {
+                int v = Byte.toUnsignedInt(vis[i]);
+                int l = Byte.toUnsignedInt(land[i]);
+                out[i] = v == 255 ? Signal.MISSING : (byte) Math.clamp(Math.round((v - 60) * 0.55 * (l == 1 ? 1.0 : 0.6)), 0, 254);
+            }
+            return out;
+        }
+
+        public ImageMeta meta() {
+            return new ImageMeta(id, sat, utc, missingRows, missingPixels, downlink, fecInfo, width, height,
+                    metresPerPixelX, metresPerPixelY, dropped, night, 4 * width * height);
+        }
+
+        public boolean valid() {
+            int n = width * height;
+            return width > 0 && height > 0 && visible != null && infrared != null && land != null && cloud != null
+                    && visible.length == n && infrared.length == n && land.length == n && cloud.length == n
+                    && dropped != null && dropped.length() == height && night != null && night.length() == height;
+        }
+
         public int pixel(int mode, int index) {
-            if (index < 0 || index >= N * N) return 0;
-            int row = index / N;
-            return Signal.pixel(mode, Byte.toUnsignedInt(visible[index]), Byte.toUnsignedInt(infrared[index]), Byte.toUnsignedInt(land[index]), dropped.charAt(row) == '1');
+            if (index < 0 || index >= width * height) return 0;
+            return pixel(mode, index % width, index / width);
         }
 
-        public static int size() { return N; }
-
-        boolean valid() {
-            return visible != null && infrared != null && land != null && dropped != null
-                    && visible.length == N * N && infrared.length == N * N && land.length == N * N && dropped.length() == N;
+        public int pixel(int mode, int x, int y) {
+            if (x < 0 || x >= width || y < 0 || y >= height) return 0;
+            int i = y * width + x;
+            return Render.pixel(mode, Byte.toUnsignedInt(visible[i]), Byte.toUnsignedInt(infrared[i]),
+                    Byte.toUnsignedInt(land[i]), Byte.toUnsignedInt(cloud[i]),
+                    night.charAt(y) == '1', dropped.charAt(y) == '1', x, y, width, height,
+                    "APT".equals(downlink), utc);
         }
+
+        public static int size() { return LEGACY_N; }
     }
 
-    /** 每种下行各自的星下点像素间距，单位米（也就是格）。 */
+    /** Ground sampling interval at nadir/cross-track in metres. */
     static double pixelMetres(String mode) {
         return switch (mode == null ? "" : mode) {
             case "LRPT" -> 3000;
             case "AHRPT" -> 3200;
-            case "HRIT" -> 16000;
-            default -> 4000;
+            case "HRIT" -> Geo.HRIT_KM_PER_PIXEL * 1000.0;
+            default -> Geo.APT_KM_PER_PIXEL * 1000.0;
         };
+    }
+
+    /** Pure preview dimensions preserving ground swath aspect ratio inside MAX_PREVIEW_W × MAX_PREVIEW_H. */
+    static int[] previewDims(double widthM, double heightM) {
+        if (!Double.isFinite(widthM) || widthM <= 0) widthM = 3636_000;
+        if (!Double.isFinite(heightM) || heightM <= 0) heightM = widthM * 0.6;
+        double aspect = widthM / heightM;
+        int ph = (int) Math.round(MAX_PREVIEW_W / aspect);
+        if (ph > MAX_PREVIEW_H) ph = MAX_PREVIEW_H;
+        int pw = (int) Math.round(ph * aspect);
+        if (pw > MAX_PREVIEW_W) { pw = MAX_PREVIEW_W; ph = (int) Math.round(pw / aspect); }
+        return new int[] {Math.clamp(pw, 32, MAX_PREVIEW_W), Math.clamp(ph, 24, MAX_PREVIEW_H)};
     }
 
     @FunctionalInterface
@@ -99,20 +155,32 @@ public final class Images {
         final double threshold;
         final radio.orbit.Orbit orbit;
         final double centerLat, centerLon;
-        final byte[][] a = new byte[ROWS][W];
-        final byte[][] b = new byte[ROWS][W];
-        final byte[][] m = new byte[ROWS][W];
-        final boolean[] ok = new boolean[ROWS];
+        final int totalRows;
+        final byte[][] a, b, m, cld;
+        final boolean[] ok, rowNight;
         int row, col, bad, sample;
         double bearing;
-        double pixel = 4000;
+        final double pixel;
         long startMillis;
         int rsCorrected, rsUncorrected, segLost, segOk, nightRows;
         String lastStage = "待机";
+        private boolean aptTracking;
+        private int lastAptShift;
 
-        Scan(BlockPos pos, long utc) { this(pos, utc, "APT", 0.5, false, null, 4.0, Geo.latOf(pos.getZ()), Geo.lonOf(pos.getX())); }
+        private boolean spValid, rowCurInited;
+        private double curLat, curLon;
+        private double prevLat = Double.NaN, prevLon = Double.NaN, alongSum;
+        private int alongCount;
+
+        Scan(BlockPos pos, long utc) {
+            this(pos, utc, "APT", 0.5, false, null, 4.0, Geo.latOf(pos.getZ()), Geo.lonOf(pos.getX()), DEFAULT_ROWS);
+        }
 
         Scan(BlockPos pos, long utc, String mode, double rowSeconds, boolean geo, radio.orbit.Orbit orbit, double threshold, double centerLat, double centerLon) {
+            this(pos, utc, mode, rowSeconds, geo, orbit, threshold, centerLat, centerLon, DEFAULT_ROWS);
+        }
+
+        Scan(BlockPos pos, long utc, String mode, double rowSeconds, boolean geo, radio.orbit.Orbit orbit, double threshold, double centerLat, double centerLon, int totalRows) {
             this.pos = pos;
             this.started = utc;
             this.startMillis = System.currentTimeMillis();
@@ -125,137 +193,181 @@ public final class Images {
             this.pixel = pixelMetres(this.mode);
             this.centerLat = centerLat;
             this.centerLon = centerLon;
-            this.bearing = 0;
+            this.totalRows = Math.clamp(totalRows, 1, 900);
+            this.a = new byte[this.totalRows][W];
+            this.b = new byte[this.totalRows][W];
+            this.m = new byte[this.totalRows][W];
+            this.cld = new byte[this.totalRows][W];
+            this.ok = new boolean[this.totalRows];
+            this.rowNight = new boolean[this.totalRows];
         }
 
-        boolean full() { return row == ROWS; }
+        int rows() { return totalRows; }
+        boolean full() { return row == totalRows; }
 
-        /** Due rows are driven by real elapsed time (default 0.5 s/line) and bounded per tick by CPU budget. */
+        /** Due rows are driven by real elapsed time and advanced in 32-column slices inside the time budget. */
         void advance(ServerLevel level, RowSignal signal, long budgetNanos) {
-            long end = System.nanoTime() + budgetNanos;
+            long end = System.nanoTime() + Math.max(0, budgetNanos);
             long elapsedMs = Math.max(0, System.currentTimeMillis() - startMillis);
-            int targetRow = Math.min(ROWS, (int) Math.floor(elapsedMs / (rowSeconds * 1000.0)) + 1);
-            while (row < targetRow && row < ROWS && System.nanoTime() < end) {
+            int dueRow = Math.min(totalRows - 1, (int) Math.floor(elapsedMs / (rowSeconds * 1000.0)));
+            double rain = level != null ? Math.clamp(level.getRainLevel(1.0f), 0, 1) : 0;
+            double thunder = level != null ? Math.clamp(level.getThunderLevel(1.0f), 0, 1) : 0;
+            while (row < totalRows && row <= dueRow && System.nanoTime() < end) {
                 double rowSec = started + row * rowSeconds;
-                double rowSn = signal.snrAt((long) Math.floor(rowSec));
-                sampleRow(level, rowSec);
-                decodeRow(rowSn, (long) Math.floor(rowSec));
-                row++;
-                col = 0;
+                if (col == 0) {
+                    prepareRow(row, rowSec);
+                    if (spValid) {
+                        if (!Double.isNaN(prevLat)) {
+                            double d = Geo.groundMetres(prevLat, prevLon, curLat, curLon);
+                            if (d > 10 && d < 500_000) { alongSum += d; alongCount++; }
+                        }
+                        prevLat = curLat; prevLon = curLon;
+                    }
+                }
+                int cEnd = Math.min(W, col + 32);
+                for (int c = col; c < cEnd; c++) sampleColumn(level, row, c, rowSec, rain, thunder);
+                col = cEnd;
+                if (col >= W) {
+                    double rowSn = signal.snrAt((long) Math.floor(rowSec));
+                    decodeRow(rowSn, (long) Math.floor(rowSec));
+                    row++;
+                    col = 0;
+                }
             }
         }
 
         /** Keep old signature safe for any external caller; uses fixed SNR for time-driven rows. */
         void step(ServerLevel level, Orbits.Sat sat, double snr, long millisLimit) { advance(level, t -> snr, millisLimit); }
 
-        private double[] rowCrossTrackHeading(double rowSec) {
-            if (!geo && orbit != null) {
-                var sp = Orbits.subPointAt(orbit, rowSec);
-                double[] sA = Orbits.subPointAt(orbit, rowSec - 3); double[] sB = Orbits.subPointAt(orbit, rowSec + 3);
-                if (sp != null && sA != null && sB != null) {
-                    bearing = Geo.bearing(sA[0], sA[1], sB[0], sB[1]);
-                    return sp;
+        private void prepareRow(int r, double rowSec) {
+            curRowIndex = r;
+            spValid = false;
+            curLat = centerLat; curLon = centerLon; bearing = 0;
+            if (orbit != null) {
+                double[] sp = Orbits.subPointAt(orbit, rowSec);
+                double[] sA = Orbits.subPointAt(orbit, rowSec - 3);
+                double[] sB = Orbits.subPointAt(orbit, rowSec + 3);
+                if (sp != null) {
+                    curLat = sp[0]; curLon = sp[1]; spValid = true;
+                    if (sA != null && sB != null) bearing = Geo.bearing(sA[0], sA[1], sB[0], sB[1]);
                 }
             }
-            return new double[] {centerLat, centerLon, 0};
+            if (geo && !spValid) { curLat = centerLat; curLon = centerLon; }
+            rowNight[r] = Geo.sunUp(curLat, curLon, (long) Math.floor(rowSec)) < 0.03;
+            rowCurInited = true;
         }
 
-        private void sampleRow(ServerLevel level, double rowSec) {
-            double[] sp = rowCrossTrackHeading(rowSec);
-            double hRad = Math.toRadians(bearing);
-            for (int c = 0; c < W; c++) {
-                double crossM = (c - (W - 1) / 2.0) * pixel;
-                double northM, eastM;
-                if (!geo && orbit != null) {
-                    // Cross-track perpendicular to satellite ground track, centered on sub-satellite point.
-                    northM = -Math.sin(hRad) * crossM;
-                    eastM = Math.cos(hRad) * crossM;
-                } else {
-                    bearing = 0;
-                    northM = (row - ROWS / 2.0) * pixel * 0.9;
-                    eastM = crossM;
-                }
-                double[] ll = Geo.offset(sp[0], sp[1], northM, eastM);
-                int x = (int) Math.round(Geo.xOf(ll[1])), z = (int) Math.round(Geo.zOf(ll[0]));
-                samplePixel(level, x, z, ll[0], ll[1], (long) Math.floor(rowSec * 1000L), row, c);
+        /** Pure ground position (lat, lon) of row r, column c: cross-track for polar, north-up sector for GEO/fallback. */
+        double[] groundLatLon(int r, int c) {
+            if (!rowCurInited || curRowIndex != r) prepareRow(r, started + r * rowSeconds);
+            double crossM = (c - (W - 1) / 2.0) * pixel;
+            double northM, eastM;
+            if (!geo && orbit != null && spValid) {
+                double hRad = Math.toRadians(bearing);
+                northM = -Math.sin(hRad) * crossM;
+                eastM = Math.cos(hRad) * crossM;
+            } else {
+                northM = ((totalRows - 1) / 2.0 - r) * pixel;
+                eastM = crossM;
             }
+            return Geo.offset(curLat, curLon, northM, eastM);
         }
 
-        private void samplePixel(ServerLevel level, int x, int z, double lat, double lon, long utcMs, int r, int c) {
-            byte vis = Signal.MISSING, ir = Signal.MISSING, mat = 0;
-            // 非阻塞读取已加载区块：不在成像预算内触发世界生成，未加载像素保留紫色缺块
-            var chunk = level.getChunkSource().getChunkNow(x >> 4, z >> 4);
-            if (chunk != null) {
-                int sy = chunk.getHeight(Heightmap.Types.WORLD_SURFACE, x & 15, z & 15);
-                BlockState state = null;
-                var cursor = new BlockPos.MutableBlockPos();
-                for (int k = 0; k < 6 && sy > level.getMinY(); k++, sy--) {
-                    cursor.set(x, sy, z);
-                    var s = chunk.getBlockState(cursor);
-                    if (s.getMapColor(level, cursor) != MapColor.NONE) { state = s; break; }
-                }
-                if (state != null) {
-                    boolean fluid = !state.getFluidState().isEmpty();
-                    mat = (byte) (fluid ? (state.is(Blocks.LAVA) ? 3 : 1)
-                            : state.is(BlockTags.SNOW) ? 2
-                            : state.is(BlockTags.LEAVES) || state.is(Blocks.GRASS_BLOCK) ? 4
-                            : state.is(Blocks.SAND) || state.is(Blocks.RED_SAND) ? 5 : 0);
-                    int color = state.getMapColor(level, cursor).col;
-                    int lum = (int) (.2126 * (color >> 16 & 255) + .7152 * (color >> 8 & 255) + .0722 * (color & 255));
-                    long utcSec = utcMs / 1000L;
-                    double cloud = Earth.cloud(lat, lon, utcSec);
-                    double sun = Geo.sunUp(lat, lon, utcSec);
-                    if (fluid) lum = state.is(Blocks.LAVA) ? 200 : 40;
-                    double refl = (lum / 255.0) * (1 - cloud * 0.75) + 0.80 * cloud;
-                    vis = (byte) Math.clamp(Math.round(refl * (0.06 + 0.94 * sun) * 255), 0, 254);
-                    double ground = 292 - Math.max(0, sy - 64) * 0.0085 - Math.max(0, 64 - sy) * 0.002;
-                    double top = ground - 52 * cloud;
-                    ir = (byte) Math.clamp(Math.round((1 - (top - 198) / 96.0) * 255), 0, 254);
-                }
+        private int curRowIndex = -1;
+
+        private void sampleColumn(ServerLevel level, int r, int c, double rowSec, double rain, double thunder) {
+            if (!rowCurInited || curRowIndex != r) prepareRow(r, rowSec);
+            double[] ll = groundLatLon(r, c);
+            int x = (int) Math.clamp(Math.round(Geo.xOf(ll[1])), -29_999_000, 29_999_000);
+            int z = (int) Math.clamp(Math.round(Geo.zOf(ll[0])), -29_999_000, 29_999_000);
+            samplePixel(level, x, z, r, c, rowSec, rain, thunder);
+        }
+
+        private void samplePixel(ServerLevel level, int x, int z, int r, int c, double rowSec, double rain, double thunder) {
+            var chunk = level != null ? level.getChunkSource().getChunkNow(x >> 4, z >> 4) : null;
+            if (chunk == null) {
+                a[r][c] = Signal.MISSING; b[r][c] = Signal.MISSING; m[r][c] = 0; cld[r][c] = Signal.MISSING;
+                return;
             }
-            a[r][c] = vis;
-            b[r][c] = ir;
-            m[r][c] = mat;
+            int sy = chunk.getHeight(Heightmap.Types.WORLD_SURFACE, x & 15, z & 15);
+            BlockState state = null;
+            var cursor = new BlockPos.MutableBlockPos();
+            for (int k = 0; k < 6 && sy > level.getMinY(); k++, sy--) {
+                cursor.set(x, sy, z);
+                var s = chunk.getBlockState(cursor);
+                if (s.getMapColor(level, cursor) != MapColor.NONE) { state = s; break; }
+            }
+            if (state == null) {
+                a[r][c] = Signal.MISSING; b[r][c] = Signal.MISSING; m[r][c] = 0; cld[r][c] = Signal.MISSING;
+                return;
+            }
+            boolean fluid = !state.getFluidState().isEmpty();
+            int mat = fluid ? (state.is(Blocks.LAVA) ? 3 : 1)
+                    : state.is(Blocks.ICE) || state.is(Blocks.PACKED_ICE) || state.is(Blocks.BLUE_ICE) ? 6
+                    : state.is(BlockTags.SNOW) ? 2
+                    : state.is(BlockTags.LEAVES) || state.is(Blocks.GRASS_BLOCK) ? 4
+                    : state.is(Blocks.SAND) || state.is(Blocks.RED_SAND) ? 5 : 0;
+            int color = state.getMapColor(level, cursor).col;
+            int lum = (int) (.2126 * (color >> 16 & 255) + .7152 * (color >> 8 & 255) + .0722 * (color & 255));
+
+            // Cloud and surface physics evaluated in world-mapped coordinates so game rain at (x,z) matches the image pixel at (x,z).
+            double latW = Geo.latOf(z), lonW = Geo.lonOf(x);
+            long utcSec = (long) Math.floor(rowSec);
+            double distM = Math.hypot(x - (double) pos.getX(), z - (double) pos.getZ());
+            double env = Math.exp(-Math.pow(distM / 700_000.0, 2));
+            int sc = Earth.sampleScene(latW, lonW, sy, level.getSeaLevel(), mat, lum, rain * env, thunder * env, utcSec);
+            a[r][c] = (byte) (sc >> 16);
+            b[r][c] = (byte) (sc >> 8);
+            cld[r][c] = (byte) sc;
+            m[r][c] = (byte) mat;
         }
 
-        private void decodeRow(double snr, long rowUtcSec) {
-            byte[] va = a[row], vb = b[row], vm = m[row];
+        void decodeRow(double snr, long rowUtcSec) {
+            byte[] va = a[row], vb = b[row], vm = m[row], vc = cld[row];
             boolean[] wasMissing = new boolean[W];
             for (int c = 0; c < W; c++) {
-                if (va[c] == Signal.MISSING) { wasMissing[c] = true; vm[c] = 0; vb[c] = Signal.MISSING; }
+                if (va[c] == Signal.MISSING) { wasMissing[c] = true; vb[c] = Signal.MISSING; vc[c] = Signal.MISSING; }
             }
             var rnd = new SplittableRandom(seed + row * 0x9E37L);
             double amp = 0.35 + 0.65 * Math.clamp((snr + 6) / 24.0, 0, 1);
             if (mode.equals("LRPT")) {
                 var res = DigitalLink.lrptRow(va, vb, vm, snr, threshold, seed + row * 0x51F15EEL, W);
-                for (int c = 0; c < W; c++) if (wasMissing[c]) va[c] = Signal.MISSING;
+                markDigitalLoss(va, vb, vc, vm, wasMissing);
                 ok[row] = res.rowLocked();
                 rsCorrected += res.rsCorrected(); rsUncorrected += res.uncorrectableUnits(); lastStage = res.stage();
                 if (!ok[row]) bad++;
             } else if (mode.equals("HRIT")) {
                 var res = DigitalLink.hritRow(va, vb, vm, snr, threshold, seed + row * 0x7F4A7C15L, W);
+                markDigitalLoss(va, vb, vc, vm, wasMissing);
                 ok[row] = res.rowLocked();
                 segLost += res.uncorrectableUnits(); segOk += res.unitsOk(); lastStage = res.stage();
                 if (!ok[row]) bad++;
             } else {
                 // APT: nighttime channels A & B both carry infrared (NOAA night mode); daytime A visible, B infrared.
-                double sun = Geo.sunUp(centerLat, centerLon, rowUtcSec);
-                boolean night = sun < 0.03;
+                boolean night = rowNight[row];
                 if (night) nightRows++;
+                int[] wedge = {25, 55, 85, 115, 145, 175, 205, 235};
                 var tele = new byte[Apt.TELE];
-                tele[0] = 0x7e; tele[1] = 0x7e; tele[2] = 0x7e;
-                for (int k = 3; k < Apt.TELE; k++) tele[k] = (byte) ((seed >>> (k % 8)) & 0x0f);
+                tele[0] = 0x7e; tele[1] = 0x7e;
+                for (int k = 2; k < Apt.TELE; k++) tele[k] = (byte) wedge[((k - 2) / 5 + (int) (rowUtcSec / 30)) % wedge.length];
                 byte[] ta = new byte[W], tb = new byte[W];
                 for (int c = 0; c < W; c++) {
                     byte srcA = night ? vb[c] : va[c];
                     ta[c] = srcA == Signal.MISSING ? 0 : srcA;
                     tb[c] = vb[c] == Signal.MISSING ? 0 : vb[c];
                 }
-                var rx = Apt.demodulateSearched(Apt.modulate(new Apt.Line(ta, tb, tele), amp, snr, rnd), amp);
+                float[] samples = Apt.modulate(new Apt.Line(ta, tb, tele), amp, snr, rnd);
+                var rx = aptTracking ? Apt.demodulateSearched(samples, amp, lastAptShift, 2) : Apt.demodulateSearched(samples, amp);
+                if (rx.line() == null && aptTracking) {
+                    // Tracking window missed: one immediate blind re-acquisition fallback before declaring dropout.
+                    rx = Apt.demodulateSearched(samples, amp);
+                }
                 ok[row] = rx.line() != null;
-                if (rx.line() == null) { bad++; lastStage = "APT 同步丢失（丢行）"; }
+                if (rx.line() == null) { aptTracking = false; bad++; lastStage = "APT 同步丢失（丢行）"; }
                 else {
-                    lastStage = rx.shift() != 0 ? "APT 锁定偏移 " + rx.shift() + " 采样（行倾斜）" : "APT 1040 Hz 同步锁定";
+                    lastAptShift = rx.shift();
+                    aptTracking = true;
+                    lastStage = lastAptShift != 0 ? "APT 锁定偏移 " + lastAptShift + " 采样（行倾斜）" : "APT 1040 Hz 同步锁定";
                     for (int c = 0; c < W; c++) {
                         if (!wasMissing[c]) { va[c] = rx.line().a()[c]; vb[c] = rx.line().b()[c]; }
                     }
@@ -264,58 +376,155 @@ public final class Images {
             for (int c = 0; c < W; c++) if (va[c] != Signal.MISSING) { sample = Byte.toUnsignedInt(va[c]); break; }
         }
 
+        private static void markDigitalLoss(byte[] va, byte[] vb, byte[] vc, byte[] vm, boolean[] wasMissing) {
+            for (int c = 0; c < W; c++) {
+                if (wasMissing[c]) { va[c] = Signal.MISSING; vb[c] = Signal.MISSING; vc[c] = Signal.MISSING; vm[c] = 0; }
+                else if (va[c] == Signal.MISSING) vm[c] = (byte) Render.DIGITAL_LOSS_MAT;
+            }
+        }
+
         Product decode(String sat) {
-            var vis = new byte[N * N];
-            var ir = new byte[N * N];
-            var mat = new byte[N * N];
+            double avgAlong = alongCount > 0 ? alongSum / alongCount : (!geo && orbit != null ? rowSeconds * 7000.0 : pixel);
+            double groundW = W * pixel, groundH = Math.max(1.0, totalRows * avgAlong);
+            int[] dims = previewDims(groundW, groundH);
+            int pw = dims[0], ph = dims[1];
+            byte[] vis = new byte[pw * ph], ir = new byte[pw * ph], mat = new byte[pw * ph], cldOut = new byte[pw * ph];
             Arrays.fill(vis, Signal.MISSING);
             Arrays.fill(ir, Signal.MISSING);
+            Arrays.fill(cldOut, Signal.MISSING);
             int missing = 0, gaps = 0;
-            var dropped = new StringBuilder(N);
-            for (int r = 0; r < N; r++) {
-                int src = Math.min(ROWS - 1, r * ROWS / N);
-                boolean lineBad = !ok[src];
-                dropped.append(lineBad ? '1' : '0');
+            var droppedSb = new StringBuilder(ph);
+            var nightSb = new StringBuilder(ph);
+
+            for (int pr = 0; pr < ph; pr++) {
+                int r0 = Math.min(totalRows - 1, (int) ((long) pr * totalRows / ph));
+                int r1 = Math.min(totalRows, Math.max(r0 + 1, (int) ((long) (pr + 1) * totalRows / ph)));
+                int okRows = 0;
+                for (int sr = r0; sr < r1; sr++) if (ok[sr]) okRows++;
+                boolean lineBad = okRows * 2 <= (r1 - r0);
+                droppedSb.append(lineBad ? '1' : '0');
+                nightSb.append(rowNight[(r0 + r1 - 1) / 2] ? '1' : '0');
                 if (lineBad) {
                     gaps++;
-                    missing += N;
+                    missing += pw;
+                    for (int pc = 0; pc < pw; pc++) {
+                        int idx = pr * pw + pc;
+                        vis[idx] = 0; ir[idx] = 0; mat[idx] = 0; cldOut[idx] = 0;
+                    }
                     continue;
                 }
-                for (int c = 0; c < N; c++) {
-                    int sc = Math.min(W - 1, c * W / N);
-                    int idx = r * N + c;
-                    vis[idx] = a[src][sc];
-                    ir[idx] = b[src][sc];
-                    mat[idx] = m[src][sc];
-                    if (vis[idx] == Signal.MISSING) missing++;
+                for (int pc = 0; pc < pw; pc++) {
+                    int c0 = Math.min(W - 1, (int) ((long) pc * W / pw));
+                    int c1 = Math.min(W, Math.max(c0 + 1, (int) ((long) (pc + 1) * W / pw)));
+                    long sv = 0, si = 0, sc = 0;
+                    int count = 0;
+                    int[] votes = new int[8];
+                    for (int sr = r0; sr < r1; sr++) {
+                        if (!ok[sr]) continue;
+                        byte[] va = a[sr], vb = b[sr], vm = m[sr], vcl = cld[sr];
+                        for (int cc = c0; cc < c1; cc++) {
+                            if (va[cc] == Signal.MISSING || vb[cc] == Signal.MISSING) continue;
+                            sv += Byte.toUnsignedInt(va[cc]);
+                            si += Byte.toUnsignedInt(vb[cc]);
+                            sc += vcl[cc] == Signal.MISSING ? 0 : Byte.toUnsignedInt(vcl[cc]);
+                            votes[Byte.toUnsignedInt(vm[cc]) & 7]++;
+                            count++;
+                        }
+                    }
+                    int idx = pr * pw + pc;
+                    if (count == 0) {
+                        vis[idx] = Signal.MISSING; ir[idx] = Signal.MISSING; mat[idx] = 0; cldOut[idx] = Signal.MISSING;
+                        missing++;
+                        continue;
+                    }
+                    vis[idx] = (byte) Math.round((double) sv / count);
+                    ir[idx] = (byte) Math.round((double) si / count);
+                    cldOut[idx] = (byte) Math.round((double) sc / count);
+                    int bestMat = 0, bestVotes = -1;
+                    for (int mi = 0; mi < 8; mi++) if (votes[mi] > bestVotes) { bestVotes = votes[mi]; bestMat = mi; }
+                    mat[idx] = (byte) bestMat;
                 }
             }
             String fec;
             if (mode.equals("LRPT")) fec = "RS 已纠码字 " + rsCorrected + " · 不可纠突发 " + rsUncorrected + " 块 · " + lastStage;
             else if (mode.equals("HRIT")) fec = "段校验通过 " + segOk + " / 丢弃 " + segLost + " 段 · " + lastStage;
-            else fec = "1040 Hz 同步相关解调 · 丢行 " + bad + (nightRows > 0 ? " · 夜间 A/B 双红外通道" : " · 白天 A 可见 B 红外");
-            return new Product(id.toString(), sat, started, gaps, missing, vis, ir, mat, dropped.toString(), mode, fec);
+            else fec = "1040 Hz 同步相关解调 · 丢行 " + bad + (nightRows > 0 ? " · 含夜间 A/B 双红外通道" : " · 白天 A 可见 B 红外");
+            return new Product(id.toString(), sat, started, gaps, missing, vis, ir, mat, cldOut, droppedSb.toString(), nightSb.toString(),
+                    pw, ph, groundW / pw, groundH / ph, mode, fec);
         }
 
-        /** 原始分辨率 PNG。 */
-        boolean png(Path file) {
-            var img = new BufferedImage(W, ROWS, BufferedImage.TYPE_INT_RGB);
-            for (int r = 0; r < ROWS; r++) {
+        /** Main full-resolution image: daytime false colour or night IR enhancement. */
+        BufferedImage fullImage(boolean falseColor) {
+            int mode = falseColor ? 1 : (nightRows * 2 > okRowCount() ? 2 : 1);
+            return renderFull(mode);
+        }
+
+        private int okRowCount() { int n = 0; for (boolean v : ok) if (v) n++; return n; }
+
+        BufferedImage renderFull(int mode) {
+            var img = new BufferedImage(W, totalRows, BufferedImage.TYPE_INT_RGB);
+            boolean apt = "APT".equals(this.mode);
+            for (int r = 0; r < totalRows; r++) {
+                boolean drop = !ok[r];
+                boolean night = rowNight[r];
                 for (int c = 0; c < W; c++) {
-                    int v = Byte.toUnsignedInt(a[r][c]);
-                    img.setRGB(c, r, ok[r] && a[r][c] != Signal.MISSING ? 0xff000000 | (v * 0x010101) : 0x792248);
+                    int rgb = Render.pixel(mode, Byte.toUnsignedInt(a[r][c]), Byte.toUnsignedInt(b[r][c]),
+                            Byte.toUnsignedInt(m[r][c]), Byte.toUnsignedInt(cld[r][c]),
+                            night, drop, c, r, W, totalRows, apt, started);
+                    img.setRGB(c, r, 0xff000000 | rgb);
                 }
             }
+            return img;
+        }
+
+        /** Legacy entry: writes full-resolution channel-A grayscale PNG (kept for callers). */
+        boolean png(Path file) {
+            return writePng(file, renderFull(0));
+        }
+
+        /** Writes all full-resolution views before JSON is committed so gallery cards always have complete files. */
+        boolean writeAllPngs(Path dir, String productId) {
+            if (productId == null || productId.isBlank()) return false;
             try {
-                if (file.getParent() != null) Files.createDirectories(file.getParent());
-                Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
-                ImageIO.write(img, "PNG", tmp.toFile());
-                Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
-                return true;
-            } catch (IOException e) {
+                Files.createDirectories(dir);
+                boolean ok1 = writePng(dir.resolve(productId + ".png"), fullImage(true));
+                boolean ok2 = writePng(dir.resolve(productId + "_gray.png"), renderFull(0));
+                boolean ok3 = writePng(dir.resolve(productId + "_ir.png"), renderFull(2));
+                return ok1 && ok2 && ok3;
+            } catch (IOException | RuntimeException e) {
                 return false;
             }
         }
+
+        private static boolean writePng(Path file, BufferedImage img) {
+            Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
+            try {
+                if (file.getParent() != null) Files.createDirectories(file.getParent());
+                ImageIO.write(img, "PNG", tmp.toFile());
+                Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
+                return true;
+            } catch (IOException | RuntimeException e) {
+                try { Files.deleteIfExists(tmp); } catch (IOException ignored) {}
+                return false;
+            }
+        }
+    }
+
+    /** Typed transfer metadata carried in each image chunk packet. */
+    public record ImageMeta(String id, String sat, long utc, int missingRows, int missingPixels,
+                            String downlink, String fecInfo, int width, int height,
+                            double metresPerPixelX, double metresPerPixelY, String dropped, String night, int rawLength) {}
+
+    /** Rebuilds a Product from transfer metadata and unpacked channel planes; returns null on any inconsistency. */
+    public static Product fromParts(ImageMeta meta, byte[][] planes) {
+        if (meta == null || planes == null || planes.length != 4) return null;
+        if (meta.width <= 0 || meta.height <= 0 || meta.width * meta.height > ImageTransfer.MAX_SIDE_PIXELS) return null;
+        int n = meta.width * meta.height;
+        for (byte[] p : planes) if (p == null || p.length != n) return null;
+        Product p = new Product(meta.id, meta.sat, meta.utc, meta.missingRows, meta.missingPixels,
+                planes[0], planes[1], planes[2], planes[3], meta.dropped, meta.night, meta.width, meta.height,
+                meta.metresPerPixelX, meta.metresPerPixelY, meta.downlink, meta.fecInfo);
+        return p.valid() ? p : null;
     }
 
     static Path gallery(MinecraftServer server, UUID owner) {
@@ -332,7 +541,7 @@ public final class Images {
         var p = gallery(server, owner);
         if (!Files.isDirectory(p)) return new GalleryPage(List.of(), 0, 1, 0);
         try (var list = Files.list(p)) {
-            var files = list.filter(q -> q.getFileName().toString().endsWith(".json"))
+            var files = list.filter(q -> isGalleryJson(q.getFileName().toString()))
                     .sorted(Comparator.comparingLong(Images::modified).reversed()).toList();
             int total = files.size(), ps = RecordingRules.pageSize();
             int pages = RecordingRules.pageCount(total, ps);
@@ -356,7 +565,7 @@ public final class Images {
 
     private static Product read(Path path) {
         try {
-            if (Files.size(path) > 140_000) return null;
+            if (Files.size(path) > MAX_STORED_JSON_BYTES) return null;
             var p = Protocol.JSON.fromJson(Files.readString(path), Product.class);
             return p != null && p.valid() ? p : null;
         } catch (IOException | RuntimeException e) {
@@ -372,33 +581,52 @@ public final class Images {
         }
     }
 
+    /**
+     * Commits the gallery metadata JSON atomically. By default (gallery_keep=0) never deletes old images, so
+     * gallery paging can reach every historical scan. If gallery_keep > 0, prunes only verified UUID-named files.
+     */
     static boolean save(MinecraftServer server, UUID owner, Product product) {
-        Path dir = gallery(server, owner);
+        return saveToDir(gallery(server, owner), product, WxConfig.galleryKeep);
+    }
+
+    /** Pure filesystem commit (offline-testable): atomic tmp+move JSON and optional UUID-only retention pruning. */
+    static boolean saveToDir(Path dir, Product product, int keep) {
+        if (product == null || !product.valid() || dir == null) return false;
+        try { UUID.fromString(product.id); } catch (IllegalArgumentException ex) { return false; }
+        Path tmp = null;
         try {
             Files.createDirectories(dir);
-            var path = dir.resolve(product.id + ".json");
-            Files.writeString(path, Protocol.JSON.toJson(product), StandardOpenOption.CREATE_NEW);
-            try (var ls = Files.list(dir)) {
-                for (var q : ls.filter(x -> x.getFileName().toString().endsWith(".json"))
-                        .sorted(Comparator.comparingLong(Images::modified).reversed()).skip(LIMIT).toList()) {
-                    Files.deleteIfExists(q);
-                    Files.deleteIfExists(q.resolveSibling(q.getFileName().toString().replace(".json", ".png")));
-                }
-            }
+            Path path = dir.resolve(product.id + ".json");
+            tmp = dir.resolve(product.id + ".json.tmp");
+            Files.writeString(tmp, Protocol.JSON.toJson(product));
+            Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
+            tmp = null;
+            if (keep > 0) pruneOld(dir, keep);
             return true;
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
+            if (tmp != null) try { Files.deleteIfExists(tmp); } catch (IOException ignored) {}
             return false;
         }
     }
 
-    static Map<String, Object> packet(Product p) {
-        Base64.Encoder enc = Base64.getEncoder();
-        var m = new LinkedHashMap<String, Object>();
-        m.put("id", p.id); m.put("sat", p.sat); m.put("utc", p.utc); m.put("rows", p.missingRows); m.put("pixels", p.missingPixels);
-        m.put("visible", enc.encodeToString(p.visible)); m.put("infrared", enc.encodeToString(p.infrared));
-        m.put("land", enc.encodeToString(p.land)); m.put("drops", p.dropped);
-        m.put("downlink", p.downlink); m.put("fec", p.fecInfo);
-        return m;
+    /** True only for mod-owned UUID-named gallery metadata files (excludes notes.json and stray temp files). */
+    static boolean isGalleryJson(String name) {
+        if (name == null || name.length() != 41 || !name.endsWith(".json")) return false;
+        try { UUID.fromString(name.substring(0, 36)); return true; } catch (IllegalArgumentException ex) { return false; }
+    }
+
+    private static void pruneOld(Path dir, int keep) {
+        try (var ls = Files.list(dir)) {
+            for (Path q : ls.filter(x -> isGalleryJson(x.getFileName().toString()))
+                    .sorted(Comparator.comparingLong(Images::modified).reversed()).skip(keep).toList()) {
+                String name = q.getFileName().toString();
+                String base = name.substring(0, 36);
+                Files.deleteIfExists(q);
+                Files.deleteIfExists(dir.resolve(base + ".png"));
+                Files.deleteIfExists(dir.resolve(base + "_gray.png"));
+                Files.deleteIfExists(dir.resolve(base + "_ir.png"));
+            }
+        } catch (IOException | RuntimeException ignored) {}
     }
 
     private Images() {}

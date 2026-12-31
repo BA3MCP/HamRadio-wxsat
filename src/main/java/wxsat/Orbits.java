@@ -25,7 +25,6 @@ import java.util.concurrent.*;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
-import radio.WxParent;
 import radio.orbit.Orbit;
 
 /**
@@ -101,15 +100,27 @@ public final class Orbits {
     private static volatile boolean online=true;
     private static volatile int intervalMin=30;
     private static volatile String source="本地缓存";
-    private static volatile Orbit.Observer origin=new Orbit.Observer(39.9042,116.4074,.044);
+    private static volatile Orbit.Observer origin=new Orbit.Observer(Geo.DEFAULT_LAT,Geo.DEFAULT_LON,Geo.DEFAULT_ALT_KM);
     private static final HttpClient HTTP=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).followRedirects(HttpClient.Redirect.NORMAL).build();
 
     static long now(){return Instant.now().getEpochSecond();}
     static String utc(long t){return Instant.ofEpochSecond(t).toString().replace('T',' ').replace("Z"," UTC");}
 
+    /** Sets wxsat's default observer and world-coordinate origin together; never touches parent HMR observer. */
+    static synchronized void setSite(double lat,double lon,double altKm){
+        if(!Double.isFinite(lat))lat=Geo.DEFAULT_LAT;
+        if(!Double.isFinite(lon))lon=Geo.DEFAULT_LON;
+        lat=Math.clamp(lat,-85.0,85.0);
+        lon=Math.IEEEremainder(lon,360.0);
+        double km=Double.isFinite(altKm)?Math.clamp(altKm,-1.0,20.0):Geo.DEFAULT_ALT_KM;
+        origin=new Orbit.Observer(lat,lon,km);
+        Geo.setOrigin(lat,lon);
+        PASS_CACHE.clear();
+    }
+
     static void start(MinecraftServer server){
         stop();
-        var obs=WxParent.observer();origin=new Orbit.Observer(obs.lat(),obs.lon(),obs.km());Geo.setOrigin(obs.lat(),obs.lon());
+        setSite(Geo.DEFAULT_LAT,Geo.DEFAULT_LON,Geo.DEFAULT_ALT_KM);
         WxConfig.load();
         var pool=Executors.newSingleThreadScheduledExecutor(r->{var t=new Thread(r,"wxsat-orbits");t.setDaemon(true);return t;});
         worker=pool;
@@ -165,7 +176,7 @@ public final class Orbits {
     private static Map<Integer,String[]> fetchGroup(String group,Path tleDir){
         try{
             String url="https://celestrak.org/NORAD/elements/gp.php?GROUP="+URLEncoder.encode(group,StandardCharsets.UTF_8)+"&FORMAT=TLE";
-            var req=HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(12)).header("User-Agent","HamRadio-wxsat/1.3.4").build();
+            var req=HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(12)).header("User-Agent","HamRadio-wxsat/1.3.5").build();
             var res=HTTP.send(req,HttpResponse.BodyHandlers.ofString(StandardCharsets.US_ASCII));
             if(res.statusCode()!=200)return Map.of();
             String body=res.body();
@@ -185,7 +196,7 @@ public final class Orbits {
     private static String[] fetchOne(int id){
         try{
             var req=HttpRequest.newBuilder(URI.create("https://celestrak.org/NORAD/elements/gp.php?CATNR="+id+"&FORMAT=TLE"))
-                .timeout(Duration.ofSeconds(8)).header("User-Agent","HamRadio-wxsat/1.3.4").build();
+                .timeout(Duration.ofSeconds(8)).header("User-Agent","HamRadio-wxsat/1.3.5").build();
             var res=HTTP.send(req,HttpResponse.BodyHandlers.ofString(StandardCharsets.US_ASCII));
             if(res.statusCode()!=200)return null;
             return firstPair(res.body());

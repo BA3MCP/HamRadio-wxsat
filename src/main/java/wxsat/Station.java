@@ -17,6 +17,7 @@ package wxsat;
 
 import java.util.*;
 import java.util.concurrent.*;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.Identifier;
@@ -162,8 +163,9 @@ public final class Station {
         }
     }
     private static Images.Scan newScan(BlockPos pos,Orbits.Sat sat,long now){
-        double rowSec=sat.geo()?WxConfig.geoScanSeconds/(double)Images.ROWS:WxConfig.rowSeconds();
-        return new Images.Scan(pos,now,sat.mode(),rowSec,sat.geo(),Orbits.orbitOf(sat.id()),sat.threshold(),Geo.latOf(pos.getZ()),Geo.lonOf(pos.getX()));
+        int lines=WxConfig.passLines;
+        double rowSec=sat.geo()?WxConfig.geoScanSeconds/(double)lines:WxConfig.rowSeconds();
+        return new Images.Scan(pos,now,sat.mode(),rowSec,sat.geo(),Orbits.orbitOf(sat.id()),sat.threshold(),Geo.latOf(pos.getZ()),Geo.lonOf(pos.getX()),lines);
     }
     private static void startJob(ServerPlayer p,At a,boolean later){
         var only=jobs(p.getUUID());var u=a.u();var l=p.level();var sat=Orbits.sat(index(u));long now=Orbits.now();
@@ -172,7 +174,7 @@ public final class Station {
         if(later){var pass=Orbits.pass(sat,now,obs);if(sat.geo()||sat.demo()||pass==null){u.status="无可用极轨过境预约";return;}
             only.put(a.ref(),new Job(p,a,sat.id(),tune,pass.rise(),pass.set(),Phase.SCHEDULED));u.status="已预约 "+Orbits.utc(pass.rise());saveReservations(l.getServer());return;}
         var lk=Reception.evaluate(l,a,sat,Orbits.look(sat,now,true,obs),tune);if(!lk.ok()){u.status=lk.reason();return;}
-        var pass=Orbits.pass(sat,now,obs);long end=pass!=null&&pass.set()>now?pass.set():now+(sat.geo()?WxConfig.geoScanSeconds+30:90);
+        var pass=Orbits.pass(sat,now,obs);long end=pass!=null&&pass.set()>now?Math.min(pass.set(),now+Math.max(30,Math.round(WxConfig.passLines*WxConfig.rowSeconds())+30)):now+(sat.geo()?WxConfig.geoScanSeconds+30:Math.round(WxConfig.passLines*WxConfig.rowSeconds())+30);
         var job=new Job(p,a,sat.id(),tune,now,end,Phase.RECORDING);job.scan=newScan(a.e().getBlockPos(),sat,now);only.put(a.ref(),job);u.status="录制中";
     }
     private static void sendStateIfViewing(ServerPlayer sp,Ref ref){
@@ -338,9 +340,9 @@ public final class Station {
             var j=jobs(p.getUUID()).get(a.ref());var sat=Orbits.sat(j==null?index(u):j.sat);var settings=j==null?tune(u):j.tune;long now=Orbits.now();var lk=Reception.evaluate(p.level(),a,sat,Orbits.look(sat,now,true,Orbits.observerAt(a.e().getBlockPos())),settings);
             data.put("sat",sat.name());data.put("satId",sat.id());data.put("mode",sat.mode());data.put("hz",settings.hz());data.put("rate",settings.rate());data.put("gain",settings.gain());data.put("polar",settings.polar());data.put("sdr",settings.sdr());
             data.put("snr",lk.snr());data.put("doppler",lk.doppler());data.put("nf",lk.noise());data.put("reason",lk.ok()?"可接收（游戏模拟）":lk.reason());data.put("chain",lk.lines().stream().limit(30).toList());
-            data.put("job",j==null?"":j.phase==Phase.SCHEDULED?(now<RecordingRules.preHeatStartEpoch(j.rise,WxConfig.preAosSeconds)?"预约 "+Orbits.utc(j.rise):"预约预热中 "+Orbits.utc(j.rise)+" 升起"):"录制中 "+(j.scan==null?0:j.scan.row)+"/"+Images.ROWS+" 行 · 丢行 "+(j.scan==null?0:j.scan.bad));
+            data.put("job",j==null?"":j.phase==Phase.SCHEDULED?(now<RecordingRules.preHeatStartEpoch(j.rise,WxConfig.preAosSeconds)?"预约 "+Orbits.utc(j.rise):"预约预热中 "+Orbits.utc(j.rise)+" 升起"):"录制中 "+(j.scan==null?0:j.scan.row)+"/"+(j.scan==null?WxConfig.passLines:j.scan.rows())+" 行 · 丢行 "+(j.scan==null?0:j.scan.bad));
             data.put("scanStage",j!=null&&j.scan!=null?j.scan.lastStage:Orbits.scheduleNote(sat,now));
-            data.put("lineSeconds",sat.geo()?WxConfig.geoScanSeconds/(double)Images.ROWS:WxConfig.rowSeconds());
+            data.put("lineSeconds",sat.geo()?WxConfig.geoScanSeconds/(double)WxConfig.passLines:WxConfig.rowSeconds());
             data.put("listen",LISTEN.getOrDefault(p.getUUID(),new Listen(false,false)));data.put("pending",RECENT.containsKey(recentKey(p.getUUID(),a.ref())));
             data.put("spectrum",Base64.getEncoder().encodeToString(Signal.sample(sat.mode(),now*113+p.level().getGameTime(),lk.snr(),lk.error(),settings.rate(),settings.gain(),j==null||j.scan==null?37:j.scan.sample).spectrum()));
         }Protocol.state(p,op,data);
@@ -356,8 +358,9 @@ public final class Station {
                 try{
                     var sat=Orbits.sat(result.sat);
                     var product=result.capture.decode(sat!=null?sat.name():"卫星 "+result.sat);
-                    ok=Images.save(server,result.owner,product);
-                    if(ok)result.capture.png(Images.gallery(server,result.owner).resolve(product.id()+".png"));
+                    // Write all full-resolution PNG views first; commit metadata JSON last so cards always have complete files.
+                    boolean pngOk=result.capture.writeAllPngs(Images.gallery(server,result.owner),product.id());
+                    ok=pngOk&&Images.save(server,result.owner,product);
                 }catch(Exception|LinkageError ex){System.err.println("[HamRadio-wxsat] 自动解码/写入图库失败："+ex);}
                 final boolean okF=ok;
                 Runnable done=()->{
@@ -384,7 +387,7 @@ public final class Station {
         }catch(Exception ex){FILE_BUSY.remove(busyKey);}
     }
     private static void gallery(ServerPlayer p,String arg){
-        var id=p.getUUID();var server=p.level().getServer();String bk="ui:"+id;if(!FILE_BUSY.add(bk))return;
+        var id=p.getUUID();var server=p.level().getServer();String bk="gallery:"+id;if(!FILE_BUSY.add(bk))return;
         int page=0;try{if(arg!=null&&!arg.isBlank())page=Integer.parseInt(arg.trim());}catch(NumberFormatException ignored){}
         final int wantPage=Math.max(0,page);
         try{
@@ -403,19 +406,44 @@ public final class Station {
             });
         }catch(Exception ex){FILE_BUSY.remove(bk);}
     }
+    /** Read-only preview transfer: no shared-state lock needed, so rapid clicks never drop or cross-release locks. */
     private static void view(ServerPlayer p,String name){
-        var id=p.getUUID();var server=p.level().getServer();String bk="ui:"+id;if(!FILE_BUSY.add(bk))return;
+        var id=p.getUUID();var server=p.level().getServer();
+        final String token=name==null?"":name.trim();
         try{
             FILES.submit(()->{
-                Images.Product image;
-                try{image=Images.get(server,id,name);}catch(Exception ex){image=null;}
-                final var found=image;
-                try{server.execute(()->{
-                    try{if(found!=null&&server.getPlayerList().getPlayer(id)==p)Protocol.state(p,"image",Images.packet(found));}
-                    finally{FILE_BUSY.remove(bk);}
-                });}catch(Exception ex){FILE_BUSY.remove(bk);}
+                Images.Product image=null;String metaJson=null;List<byte[]> parts=List.of();String err=null;
+                try{
+                    image=Images.get(server,id,token);
+                    if(image==null)err="未找到该图像或文件已损坏";
+                    else{
+                        byte[] packed=ImageTransfer.pack(image.visible(),image.infrared(),image.land(),image.cloud());
+                        parts=ImageTransfer.split(packed);
+                        var im=image.meta();
+                        if(Protocol.JSON.toJson(im).length()>ImageTransfer.MAX_META_CHARS-64){
+                            String fec=im.fecInfo()!=null&&im.fecInfo().length()>600?im.fecInfo().substring(0,600):im.fecInfo();
+                            im=new Images.ImageMeta(im.id(),im.sat(),im.utc(),im.missingRows(),im.missingPixels(),im.downlink(),fec,im.width(),im.height(),im.metresPerPixelX(),im.metresPerPixelY(),im.dropped(),im.night(),im.rawLength());
+                        }
+                        metaJson=Protocol.JSON.toJson(im);
+                    }
+                }catch(Exception ex){image=null;err="图像打包失败："+ex.getClass().getSimpleName();}
+                final var prod=image;final var mj=metaJson;final var list=parts;final String msg=err;
+                try{
+                    server.execute(()->{
+                        try{
+                            if(server.getPlayerList().getPlayer(id)!=p)return;
+                            if(prod==null){WxBlock.msg(p,msg!=null?msg:"未找到该图像");return;}
+                            String transfer=prod.id()+":"+java.util.UUID.randomUUID().toString().substring(0,8);
+                            int total=list.size();
+                            for(int i=0;i<total;i++){
+                                if(!ServerPlayNetworking.canSend(p,Protocol.ImageChunk.TYPE))break;
+                                ServerPlayNetworking.send(p,new Protocol.ImageChunk(transfer,mj,i,total,list.get(i)));
+                            }
+                        }catch(RuntimeException ex){System.err.println("[HamRadio-wxsat] 发送图库图像失败："+ex);}
+                    });
+                }catch(Exception ex){System.err.println("[HamRadio-wxsat] 图库图像调度失败："+ex);}
             });
-        }catch(Exception ex){FILE_BUSY.remove(bk);}
+        }catch(Exception ex){System.err.println("[HamRadio-wxsat] 图库任务提交失败："+ex);}
     }
     static void move(ServerLevel l,WxEntity e){
         var u=e.units[MAIN];if(u==null)return;long t=l.getGameTime();

@@ -16,20 +16,41 @@
 package wxsat;
 
 /**
- * 世界坐标与真实经纬度的换算（与母模组观测原点一致，默认北京 39.9042°N / 116.4074°E）。
+ * 世界坐标与真实经纬度的换算（气象卫星附属默认观测原点为广州 23.1291°N / 113.2644°E）。
  *
  * <p>遵循 Minecraft 坐标习惯：+x 向东（经度增大）、+z 向南（纬度减小）。1 格 = 1 米。
- * 原点可在 {@code realism.properties} 覆盖，默认取母模组 SatelliteService 的观测点。
+ * 原点可在 {@code realism.properties} 用 {@code origin_lat}/{@code origin_lon} 覆盖；默认独立使用广州，
+ * 不跟随也不修改母模组 HamRadio 的观测点。
  */
 public final class Geo {
-    public static double ORIGIN_LAT = 39.9042;
-    public static double ORIGIN_LON = 116.4074;
+    /** 气象卫星默认观测点：广州（纬度 °N、经度 °E、海拔 km）。 */
+    public static final double DEFAULT_LAT = 23.1291;
+    public static final double DEFAULT_LON = 113.2644;
+    public static final double DEFAULT_ALT_KM = 0.011;
+
+    public static double ORIGIN_LAT = DEFAULT_LAT;
+    public static double ORIGIN_LON = DEFAULT_LON;
     public static final double EARTH_RADIUS_M = 6_371_000.0;
     /** 每度纬度的平均球面子午线弧长（米）。 */
     public static final double METRE_PER_DEG = Math.PI * EARTH_RADIUS_M / 180.0;
     public static final double METRE_PER_BLOCK = 1.0;
     public static final double APT_KM_PER_PIXEL = 4.0;
-    public static final double HRIT_KM_PER_PIXEL = 16.0;
+    /** HRIT regional sector ground sampling interval (3 km, not curvature-warped). */
+    public static final double HRIT_KM_PER_PIXEL = 3.0;
+
+    /** Solar declination in degrees for a UTC epoch second. */
+    public static double solarDeclinationDeg(long utc) {
+        double days = utc / 86_400.0;
+        return 23.44 * Math.sin(2 * Math.PI * (days % 365.24 - 80.0) / 365.24);
+    }
+
+    /** Great-circle surface distance in metres between two lat/lon points. */
+    public static double groundMetres(double lat1, double lon1, double lat2, double lon2) {
+        double a1 = Math.toRadians(lat1), a2 = Math.toRadians(lat2);
+        double da = a2 - a1, dl = Math.toRadians(lon2 - lon1);
+        double h = Math.sin(da / 2) * Math.sin(da / 2) + Math.cos(a1) * Math.cos(a2) * Math.sin(dl / 2) * Math.sin(dl / 2);
+        return 2 * EARTH_RADIUS_M * Math.asin(Math.min(1, Math.sqrt(Math.max(0, h))));
+    }
 
     public static synchronized void setOrigin(double lat, double lon) {
         if (Double.isFinite(lat) && Double.isFinite(lon)) {
@@ -69,7 +90,7 @@ public final class Geo {
     public static double[] subsolar(long utc) {
         double days = utc / 86_400.0;
         double frac = days - Math.floor(days);
-        double decl = 23.44 * Math.sin(2 * Math.PI * (days % 365.24 - 80.0) / 365.24) * Math.PI / 180;
+        double decl = Math.toRadians(solarDeclinationDeg(utc));
         double lon = -360.0 * (frac - 0.5);
         if (lon < -180) lon += 360;
         if (lon > 180) lon -= 360;

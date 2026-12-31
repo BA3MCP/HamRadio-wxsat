@@ -59,7 +59,7 @@ public final class Apt {
     /** 把一行调制成 2080 个基带采样。amp 是到达接收机的载波幅度。 */
     public static float[] modulate(Line ln, double amp, double snrDb, SplittableRandom rnd) {
         float[] s = new float[LINE];
-        double sigma = amp * Math.pow(10, -snrDb / 20);
+        double sigma = amp * (WHITE - BLACK) * Math.pow(10, -snrDb / 20);
         int i = 0;
         for (int n = 0; n < SYNC; n++, i++) {
             s[i] = (float) (amp * Math.sin(2 * Math.PI * n / 4.0));
@@ -89,31 +89,31 @@ public final class Apt {
         return BLACK + (WHITE - BLACK) * (v / 255.0);
     }
 
+    /** 5-point binomial video low-pass before envelope detection: suppresses AM carrier white noise without smearing adjacent pixels. */
+    private static float[] envelope(float[] s) {
+        float[] env = new float[LINE];
+        for (int n = 0; n < LINE; n++) {
+            int a = (n + LINE - 2) % LINE, b = (n + LINE - 1) % LINE, c = (n + 2) % LINE, d = (n + 1) % LINE;
+            env[n] = Math.abs((s[a] + 4 * s[b] + 6 * s[n] + 4 * s[d] + s[c]) * 0.0625f);
+        }
+        return env;
+    }
+
     /** 解调一行。返回 null 表示这一行的同步头没抓住，整行丢弃。 */
     public static Line demodulate(float[] s, double amp) {
         if (s == null || s.length != LINE) return null;
-        float[] env = new float[LINE];
-        for (int n = 0; n < LINE; n++) {
-            float a = Math.abs(s[n]);
-            float b = Math.abs(s[(n + 1) % LINE]);
-            env[n] = (a + b) * 0.5f;
-        }
+        float[] env = envelope(s);
         double rms = 0;
         for (float v : s) rms += (double) v * v;
         rms = Math.sqrt(rms / LINE);
         if (rms <= 0) return null;
         if (!locked(s, 0, amp, rms) || !locked(s, SYNC + VIDEO, amp, rms)) return null;
-        // 接收机中频带宽有限，先做一次 3 抽头低通再判决，等价于真实解调器的滤波。
-        float[] sm = new float[LINE];
-        for (int n = 0; n < LINE; n++) {
-            sm[n] = (s[(n + LINE - 1) % LINE] + 2 * s[n] + s[(n + 1) % LINE]) * 0.25f;
-        }
-        byte[] a = slice(sm, SYNC, amp);
-        byte[] b = slice(sm, SYNC * 2 + VIDEO, amp);
+        byte[] a = slice(env, SYNC, amp);
+        byte[] b = slice(env, SYNC * 2 + VIDEO, amp);
         byte[] t = new byte[TELE];
         for (int c = 0; c < TELE; c++) {
             int idx = SYNC * 2 + VIDEO * 2 + c;
-            t[c] = (byte) Math.clamp(Math.round((Math.abs(s[idx]) / amp - BLACK) / (WHITE - BLACK) * 255), 0, 255);
+            t[c] = (byte) Math.clamp(Math.round((env[idx] / amp - BLACK) / (WHITE - BLACK) * 255), 0, 254);
         }
         return new Line(a, b, t);
     }
@@ -140,14 +140,25 @@ public final class Apt {
      * offset, which produces the classic slanted/shifted APT picture instead of only clean or dropped lines.
      */
     public static Searched demodulateSearched(float[] s, double amp) {
+        return demodulateSearched(s, amp, 0, 16);
+    }
+
+    /**
+     * Sync acquisition bounded to [centerShift-searchRadius, centerShift+searchRadius].
+     * Real APT demodulators track subcarrier phase from line to line rather than re-acquiring blind every line,
+     * preventing random +-4-sample side-lobe jumps that tear coastlines horizontally.
+     */
+    public static Searched demodulateSearched(float[] s, double amp, int centerShift, int searchRadius) {
         if (s == null || s.length != LINE) return new Searched(null, 0);
+        int shMin = Math.max(-24, centerShift - Math.max(0, searchRadius));
+        int shMax = Math.min(24, centerShift + Math.max(0, searchRadius));
         double rms = 0;
         for (float v : s) rms += (double) v * v;
         rms = Math.sqrt(rms / LINE);
         if (rms <= 0) return new Searched(null, 0);
         int bestShift = Integer.MIN_VALUE;
         double bestScore = 0;
-        for (int sh = -16; sh <= 16; sh++) {
+        for (int sh = shMin; sh <= shMax; sh++) {
             if (sh + SYNC < 0 || SYNC + VIDEO + sh + SYNC > LINE) continue;
             double re = 0, im = 0;
             for (int n = 0; n < SYNC; n++) { int ia = ((sh + n) % LINE + LINE) % LINE; double ph = 2 * Math.PI * n / 4.0; re += s[ia] * Math.cos(ph); im += s[ia] * Math.sin(ph); }
@@ -158,24 +169,24 @@ public final class Apt {
             for (int n = 0; n < SYNC; n++) { double ph = 2 * Math.PI * n / 4.0; re += s[bAt + n] * Math.cos(ph); im += s[bAt + n] * Math.sin(ph); }
             double peakB = Math.hypot(re, im) / SYNC;
             if (peakB <= LOCK * amp * 0.9 || peakB <= 0.3 * rms) continue;
-            double score = peakA + peakB * 0.8 - Math.abs(sh) * amp * 0.0015;
+            double penalty = searchRadius < 8 ? Math.abs(sh - centerShift) * amp * 0.08 : Math.abs(sh - centerShift) * amp * 0.0015;
+            double score = peakA + peakB * 0.8 - penalty;
             if (score > bestScore) { bestScore = score; bestShift = sh; }
         }
         if (bestShift == Integer.MIN_VALUE) return new Searched(null, 0);
-        float[] sm = new float[LINE];
-        for (int n = 0; n < LINE; n++) sm[n] = (s[(n + LINE - 1) % LINE] + 2 * s[n] + s[(n + 1) % LINE]) * 0.25f;
+        float[] env = envelope(s);
         byte[] a = new byte[VIDEO], b = new byte[VIDEO], t = new byte[TELE];
         double lo = amp * BLACK, span = amp * (WHITE - BLACK);
         for (int c = 0; c < VIDEO; c++) {
             int ia = ((SYNC + bestShift + c) % LINE + LINE) % LINE;
             int ib = ((SYNC * 2 + VIDEO + bestShift + c) % LINE + LINE) % LINE;
-            a[c] = (byte) Math.clamp(Math.round((Math.abs(sm[ia]) - lo) / span * 255), 0, 255);
-            b[c] = (byte) Math.clamp(Math.round((Math.abs(sm[ib]) - lo) / span * 255), 0, 255);
+            a[c] = (byte) Math.clamp(Math.round((env[ia] - lo) / span * 255), 0, 254);
+            b[c] = (byte) Math.clamp(Math.round((env[ib] - lo) / span * 255), 0, 254);
         }
         for (int c = 0; c < TELE; c++) {
             int idx = (SYNC * 2 + VIDEO * 2 + bestShift + c) % LINE;
             if (idx < 0) idx += LINE;
-            t[c] = (byte) Math.clamp(Math.round((Math.abs(s[idx]) / amp - BLACK) / (WHITE - BLACK) * 255), 0, 255);
+            t[c] = (byte) Math.clamp(Math.round((env[idx] / amp - BLACK) / (WHITE - BLACK) * 255), 0, 254);
         }
         return new Searched(new Line(a, b, t), bestShift);
     }
@@ -185,7 +196,7 @@ public final class Apt {
         double lo = amp * BLACK, span = amp * (WHITE - BLACK);
         for (int c = 0; c < VIDEO; c++) {
             double v = (Math.abs(s[at + c]) - lo) / span;
-            out[c] = (byte) Math.clamp(Math.round(v * 255), 0, 255);
+            out[c] = (byte) Math.clamp(Math.round(v * 255), 0, 254);
         }
         return out;
     }

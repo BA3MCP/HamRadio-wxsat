@@ -32,11 +32,14 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.renderer.blockentity.BlockEntityRenderers;
 import net.minecraft.network.chat.Component;
+import wxsat.ImageTransfer;
+import wxsat.Images;
 import wxsat.Protocol;
 import wxsat.WxMod;
 
 public final class WxClient implements ClientModInitializer {
    private static Screen catalogParent;
+   private static final ImageTransfer.Assembler IMAGES = new ImageTransfer.Assembler();
 
    public static void catalog(Screen returnTo) {
       if (!ClientPlayNetworking.canSend(Protocol.Command.TYPE)) {
@@ -60,8 +63,10 @@ public final class WxClient implements ClientModInitializer {
       BlockEntityRenderers.register(WxMod.ENTITY, EquipmentRenderer::new);
       ClientPlayNetworking.registerGlobalReceiver(Protocol.State.TYPE, (s, ctx) -> ctx.client().execute(() -> accept(ctx.client(), s)));
       ClientPlayNetworking.registerGlobalReceiver(Protocol.Audio.TYPE, (p, ctx) -> WxClient.Audio.play(p.sample(), p.percent()));
+      ClientPlayNetworking.registerGlobalReceiver(Protocol.ImageChunk.TYPE, (p, ctx) -> ctx.client().execute(() -> receiveImage(ctx.client(), p)));
       ClientPlayConnectionEvents.DISCONNECT.register((Disconnect)(h, c) -> {
          catalogParent = null;
+         IMAGES.clear();
          WxClient.Audio.clear();
          if (c.gui.screen() instanceof StationScreen) {
             c.gui.setScreen(null);
@@ -94,12 +99,26 @@ public final class WxClient implements ClientModInitializer {
             case "state":
             case "catalog":
             case "gallery":
-            case "image":
                if (screen instanceof StationScreen wx) {
                   wx.accept(s.op(), j);
                }
          }
       } catch (RuntimeException var7) {
+      }
+   }
+
+   private static void receiveImage(Minecraft mc, Protocol.ImageChunk chunk) {
+      try {
+         var asm = IMAGES.accept(chunk.transfer(), chunk.meta(), chunk.part(), chunk.total(), chunk.data(), System.currentTimeMillis());
+         if (!asm.complete()) return;
+         Images.ImageMeta meta = Protocol.JSON.fromJson(asm.meta(), Images.ImageMeta.class);
+         int rawLen = meta != null ? meta.rawLength() : 0;
+         byte[][] planes = ImageTransfer.unpack(asm.packed(), rawLen);
+         Images.Product product = Images.fromParts(meta, planes);
+         if (product != null && mc.gui.screen() instanceof StationScreen wx) {
+            wx.showImage(product);
+         }
+      } catch (Exception | LinkageError ignored) {
       }
    }
 

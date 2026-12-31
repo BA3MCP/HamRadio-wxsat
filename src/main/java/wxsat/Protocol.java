@@ -34,6 +34,14 @@ public final class Protocol {
         public static final StreamCodec<RegistryFriendlyByteBuf,State> CODEC=StreamCodec.of((b,x)->{b.writeUtf(x.op,24);b.writeUtf(x.json,32_000);},b->new State(b.readUtf(24),b.readUtf(32_000)));
         @Override public Type<State> type(){return TYPE;}
     }
+    /** Binary image chunk packet: bypasses the 32,000-character UTF JSON cap. */
+    public record ImageChunk(String transfer,String meta,int part,int total,byte[] data) implements CustomPacketPayload {
+        public static final Type<ImageChunk> TYPE=new Type<>(WxMod.id("image_chunk"));
+        public static final StreamCodec<RegistryFriendlyByteBuf,ImageChunk> CODEC=StreamCodec.of(
+            (b,x)->{b.writeUtf(x.transfer,48);b.writeUtf(x.meta,ImageTransfer.MAX_META_CHARS);b.writeVarInt(x.part);b.writeVarInt(x.total);b.writeByteArray(x.data);},
+            b->new ImageChunk(b.readUtf(48),b.readUtf(ImageTransfer.MAX_META_CHARS),b.readVarInt(),b.readVarInt(),b.readByteArray(ImageTransfer.CHUNK_BYTES)));
+        @Override public Type<ImageChunk> type(){return TYPE;}
+    }
     public record Audio(byte[] sample,int percent) implements CustomPacketPayload {
         public static final Type<Audio> TYPE=new Type<>(WxMod.id("monitor"));
         public static final StreamCodec<RegistryFriendlyByteBuf,Audio> CODEC=StreamCodec.of((b,x)->{b.writeByteArray(x.sample);b.writeVarInt(x.percent);},b->new Audio(b.readByteArray(4800),b.readVarInt()));
@@ -42,6 +50,7 @@ public final class Protocol {
     static void register(){
         PayloadTypeRegistry.serverboundPlay().register(Command.TYPE,Command.CODEC);
         PayloadTypeRegistry.clientboundPlay().register(State.TYPE,State.CODEC);PayloadTypeRegistry.clientboundPlay().register(Audio.TYPE,Audio.CODEC);
+        PayloadTypeRegistry.clientboundPlay().register(ImageChunk.TYPE,ImageChunk.CODEC);
         ServerPlayNetworking.registerGlobalReceiver(Command.TYPE,(packet,context)->Station.command(context.player(),packet));
     }
     static boolean state(ServerPlayer p,String op,Object data){
