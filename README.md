@@ -3,11 +3,15 @@
 Minecraft Java Edition：26.2
 加载器：Fabric ≥0.20.1
 游戏运行 Java：≥25；源码构建 JDK：25
-前置：HamRadio 3.2.3–3.3.x（推荐 3.3.6+）、Fabric API ≥0.161.0+26.2
+前置：HamRadio 3.2.3–3.4.x（推荐 3.4.0+；`depends` 区间 `>=3.2.3 <4`）、Fabric API ≥0.161.0+26.2
 
 HamRadio 的气象卫星地面站附属。在游戏里架天线、串低噪放与滤波器、拉同轴、插 USB SDR，按真实链路预算判断能不能收到，把落地的扫描行解成 909×120 的真实几何云图。不接现实 SDR，不下载真实卫星图。
 
 ## 本版本更新
+
+### 1.3.1
+
+* **兼容 HamRadio 3.4.0（纯版本区间放宽，无卫星功能变更）**：母模组 3.4.0 带来长梁/阵列八木、游戏月亮 EME、V/UHF FT8 与接收机过载衰减更新后，版本号跨入 3.4，而 1.3.0 的 `fabric.mod.json` 与 `wxsatReleaseContents` 自检声明的是 `>=3.2.3 <3.4`，搭配 HamRadio 3.4.0 会被 Fabric 依赖检查拒绝加载。本版将 `depends.hamradio` 放宽为 `>=3.2.3 <4`（含 3.2.3 到 3.4.x），同步把开发期母模组引用 `hamradio_version` 更新为 `3.4.0`（以 `compileOnly` 对接 3.4.0 编译产物），`User-Agent` 升为 `HamRadio-wxsat/1.3.1`。母模组公共接口（`RadioCatalog`、模式/带宽与噪底模型、WxParent 桥接）保持兼容，气象卫星 1.3.0 的全部功能与 84 项离线断言原样保留并通过。
 
 ### 1.3.0
 
