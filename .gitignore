@@ -5,3 +5,10 @@ logs/
 *.iml
 .idea/
 libs/*.jar
+out/
+remappedSrc/
+.fabric/
+.vscode/
+.settings/
+.classpath
+.project

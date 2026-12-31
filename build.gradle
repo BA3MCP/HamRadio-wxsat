@@ -22,8 +22,16 @@ loom {
 	}
 }
 
+// 母模组编译依赖：默认取相邻目录 HamRadio 构建产出的 jar，可用 -PhamradioJar=路径 覆盖。
+// 只参与编译（compileOnly），打进 wxsat 的 jar 里不包含任何母模组类。
+def hamradioVersionProp = providers.gradleProperty('hamradio_version').orElse('3.3.5').get()
+def siblingHamradioJar = new File(rootDir.parentFile, "HamRadio/build/libs/hamradio-${hamradioVersionProp}.jar")
+def hamradioJarFile = file(providers.gradleProperty('hamradioJar').getOrElse(siblingHamradioJar.absolutePath))
+
 dependencies {
-	implementation files("libs/hamradio-3.2.3.jar")
+	compileOnly files(hamradioJarFile)
+	// OfflineChecks 里的轨道断言会在测试 JVM 里引用 radio.orbit.Orbit 类
+	testRuntimeOnly files(hamradioJarFile)
 	// To change the versions see the gradle.properties file
 	minecraft "com.mojang:minecraft:${project.minecraft_version}"
 	implementation "net.fabricmc:fabric-loader:${project.loader_version}"
@@ -93,7 +101,9 @@ tasks.named('test') { failOnNoDiscoveredTests = false }
 tasks.register('wxsatReleaseContents') {
     dependsOn tasks.named('jar')
     def release = tasks.named('jar', Jar).flatMap { it.archiveFile }
+    def expectedVersion = project.version.toString()
     inputs.file(release)
+    inputs.property('expectedVersion', expectedVersion)
     doLast {
         new java.util.zip.ZipFile(release.get().asFile).withCloseable { z ->
             def parse = new groovy.json.JsonSlurper()
@@ -104,9 +114,9 @@ tasks.register('wxsatReleaseContents') {
             }
             def base = 'assets/hamradio_wxsat/'
             def m = parse.parse(z.getInputStream(artifact('fabric.mod.json')))
-            assert m.id == 'hamradio_wxsat' && m.version == '1.2.0' && m.license == 'Apache-2.0'
+            assert m.id == 'hamradio_wxsat' && m.version == expectedVersion && m.license == 'Apache-2.0'
             assert m.depends.hamradio == '>=3.2.3 <3.4' && m.depends.fabricloader == '>=0.20.1' && m.depends['fabric-api'] == '>=0.161.0'
-            assert !z.entries().toList().any { it.name == 'radio/HamRadio.class' || it.name == 'radio/Device.class' || it.name.startsWith('assets/hamradio/') || it.name.endsWith('hamradio-3.2.3.jar') }
+            assert !z.entries().toList().any { it.name == 'radio/HamRadio.class' || it.name == 'radio/Device.class' || it.name.startsWith('assets/hamradio/') || it.name.startsWith('hamradio-') }
             assert z.entries().toList().count { it.name.startsWith(base+'textures/item/') && it.name.endsWith('.png') && !it.name.endsWith('_mesh.png') } == 47
             z.entries().toList().findAll { it.name.startsWith(base+'textures/item/') && it.name.endsWith('.png') && !it.name.endsWith('_mesh.png') }.each { e ->
                 def id = e.name.tokenize('/').last().replace('.png','')

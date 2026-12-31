@@ -39,9 +39,9 @@ import net.minecraft.world.level.storage.LevelResource;
  * HRIT 全盘 909 × 16 km。所以像素间距就是 4000 / 3000 / 3200 / 16000 格，
  * 一行前进 0.9 个像素间距，与 2 行/秒、7 km/s 的地面速度对得上。
  *
- * <p>成像前先看区块在不在，不在就先取一次（
- * {@code level.getChunk}），再取样高度与地图色。屏障、光源、结构空位这些没有
- * 地图色的方块一律跳过，往下找第一个有颜色的方块——这就是以前整块发黑的根因。
+ * <p>成像只通过非阻塞的 {@code getChunkNow} 读取当前已加载的区块，不在服务端 tick
+ * 线程上同步生成未加载区块；未加载像素先按缺块处理，区块就绪后的下一次成像会正常采到。
+ * 屏障、光源、结构空位这些没有地图色的方块一律跳过，往下找第一个有颜色的方块——这就是以前整块发黑的根因。
  *
  * <p>云是叠在地形上的：可见光按云量提亮，红外按云顶降温。地形、海岸线、
  * 昼夜都来自世界本身。
@@ -52,8 +52,6 @@ public final class Images {
     /** 一次过境 120 行 ≈ 60 秒。 */
     static final int ROWS = 120;
     static final int W = Apt.VIDEO;
-    /** 每次录制最多新加载多少区块；超出的像素按缺块处理，避免把服务器拖死。 */
-    static final int CHUNK_BUDGET = 8192;
 
     public record Product(String id, String sat, long utc, int missingRows, int missingPixels, byte[] visible, byte[] infrared, byte[] land, String dropped) {
         public int pixel(int mode, int index) {
@@ -89,7 +87,7 @@ public final class Images {
         final byte[][] b = new byte[ROWS][W];
         final byte[][] m = new byte[ROWS][W];
         final boolean[] ok = new boolean[ROWS];
-        int row, col, bad, sample, loaded;
+        int row, col, bad, sample;
         double bearing;
         double pixel = 4000;
         /** 轨道走向，0 为正北。地面站按卫星方位角喂进来。 */
@@ -127,37 +125,28 @@ public final class Images {
             int x = pos.getX() + (int) Math.round(nr * sinB + ec * cosB);
             int z = pos.getZ() + (int) Math.round(nr * cosB - ec * sinB);
             byte vis = Signal.MISSING, ir = Signal.MISSING, mat = 0;
-            var base = new BlockPos(x, pos.getY(), z);
-            if (!level.hasChunkAt(base) && loaded < CHUNK_BUDGET) {
-                // 未加载就先取一次，加载成功才算预算花掉一格
-                try {
-                    level.getChunk(x >> 4, z >> 4);
-                    loaded++;
-                } catch (Throwable ignored) {
-                    // 生成失败按缺块处理
-                }
-            }
-            if (level.hasChunkAt(base)) {
-                int y = level.getHeight(Heightmap.Types.WORLD_SURFACE, x, z) - 1;
+            // 非阻塞读取已加载区块：不在成像预算内触发世界生成，避免单区块生成把 tick 拖长数倍于预算
+            var chunk = level.getChunkSource().getChunkNow(x >> 4, z >> 4);
+            if (chunk != null) {
+                int sy = chunk.getHeight(Heightmap.Types.WORLD_SURFACE, x & 15, z & 15);
                 BlockState state = null;
-                int sy = y;
                 // 屏障、光源、结构空位没有地图色，往下找第一个有颜色的方块
+                var cursor = new BlockPos.MutableBlockPos();
                 for (int k = 0; k < 6 && sy > level.getMinY(); k++, sy--) {
-                    var p = new BlockPos(x, sy, z);
-                    var s = level.getBlockState(p);
-                    if (s.getMapColor(level, p) != MapColor.NONE) {
+                    cursor.set(x, sy, z);
+                    var s = chunk.getBlockState(cursor);
+                    if (s.getMapColor(level, cursor) != MapColor.NONE) {
                         state = s;
                         break;
                     }
                 }
                 if (state != null) {
-                    var p = new BlockPos(x, sy, z);
                     boolean fluid = !state.getFluidState().isEmpty();
                     mat = (byte) (fluid ? (state.is(Blocks.LAVA) ? 3 : 1)
                             : state.is(BlockTags.SNOW) ? 2
                             : state.is(BlockTags.LEAVES) || state.is(Blocks.GRASS_BLOCK) ? 4
                             : state.is(Blocks.SAND) || state.is(Blocks.RED_SAND) ? 5 : 0);
-                    int color = state.getMapColor(level, p).col;
+                    int color = state.getMapColor(level, cursor).col;
                     int lum = (int) (.2126 * (color >> 16 & 255) + .7152 * (color >> 8 & 255) + .0722 * (color & 255));
                     double lat = Geo.latOf(z), lon = Geo.lonOf(x);
                     double cloud = Earth.cloud(lat, lon, utc);
