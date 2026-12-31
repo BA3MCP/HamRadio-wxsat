@@ -155,5 +155,26 @@ public final class OfflineChecks {
         var output=new BufferedImage(2,2,BufferedImage.TYPE_INT_RGB);output.setRGB(0,0,img.pixel(2,0));var bytes=new ByteArrayOutputStream();t(ImageIO.write(output,"PNG",bytes),"PNG writer available");
         same(ImageIO.read(new ByteArrayInputStream(bytes.toByteArray())).getRGB(0,0)&0xffffff,0x792248);
     }
-    public static void main(String[] args) throws Exception{orbit();circuits();signal();System.out.println("HamRadio-wxsat: "+checks+" offline assertions passed (no game process)");}
+    static void recordingRules(){
+        same(RecordingRules.MIN_ROWS,4);
+        t(!RecordingRules.canSave(0)&&!RecordingRules.canSave(3)&&RecordingRules.canSave(4)&&RecordingRules.canSave(120),"unified >=4 row save gate for all end paths");
+        t(RecordingRules.hardAbortGraceMs()>=2000&&RecordingRules.hardAbortGraceMs()<=10_000,"hard failure observation grace bounded");
+        // Propagation fades keep their real low SNR (drives per-row FEC/APT fade); hard failures map to dropped-row SNR.
+        t(Math.abs(RecordingRules.rowSnr(false,true,2.3)-2.3)<1e-9,"signal fade passes real low SNR to row decoder");
+        same(RecordingRules.rowSnr(false,false,28.0),RecordingRules.HARD_FAIL_ROW_SNR);
+        t(RecordingRules.rowSnr(true,false,Double.NaN)==RecordingRules.HARD_FAIL_ROW_SNR,"non-finite SNR safely mapped to drop");
+        same(Math.round(RecordingRules.rowSnr(false,false,Double.NEGATIVE_INFINITY)*100),Math.round(RecordingRules.HARD_FAIL_ROW_SNR*100));
+        byte[] g=new byte[Apt.VIDEO],ib=new byte[Apt.VIDEO];for(int k=0;k<Apt.VIDEO;k++){g[k]=(byte)(k%200);ib[k]=(byte)(255-k%200);}
+        var line=new Apt.Line(g,ib,new byte[Apt.TELE]);
+        double hardSn=RecordingRules.rowSnr(false,false,30.0);
+        t(Apt.demodulate(Apt.modulate(line,1,hardSn,new java.util.SplittableRandom(9)),1)==null,"rows sampled during hard link outage lose APT sync instead of rendering fake clean image");
+        // Gallery page math.
+        same(RecordingRules.pageCount(0,8),1);same(RecordingRules.pageCount(17,8),3);
+        same(RecordingRules.clampPage(-5,17,8),0);same(RecordingRules.clampPage(99,17,8),2);same(RecordingRules.clampPage(1,17,8),1);
+        // Stale background save completions never overwrite an active recording or newer save's status.
+        t(!RecordingRules.mayUpdateStatus(true,true)&&!RecordingRules.mayUpdateStatus(false,false)&&RecordingRules.mayUpdateStatus(true,false),"status overwrite guard for concurrent saves and active recordings");
+        t(!RecordingRules.advanceRowsDuringOutage(1000)&&RecordingRules.advanceRowsDuringOutage(-1),"hard outage pauses row advancement while healthy/fade advances");
+        same(RecordingRules.outagePauseShiftMs(1000, 3500), 2500L);same(RecordingRules.outagePauseShiftMs(-1, 3500), 0L);same(RecordingRules.outagePauseShiftMs(5000, 3000), 0L);
+    }
+    public static void main(String[] args) throws Exception{orbit();circuits();signal();recordingRules();System.out.println("HamRadio-wxsat: "+checks+" offline assertions passed (no game process)");}
 }

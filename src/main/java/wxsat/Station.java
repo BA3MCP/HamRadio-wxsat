@@ -38,7 +38,10 @@ public final class Station {
     private static final Map<Ref,Long> FAULTS=new HashMap<>();
     private static final Map<UUID,Listen> LISTEN=new HashMap<>();
     private static final ExecutorService FILES=Executors.newSingleThreadExecutor(r->{var t=new Thread(r,"wxsat-gallery");t.setDaemon(true);return t;});
-    private static final Set<String> FILE_BUSY=new HashSet<>();
+    private static final Set<String> FILE_BUSY=ConcurrentHashMap.newKeySet();
+    private static final Map<String,UUID> LATEST_SAVE=new HashMap<>();
+    private static boolean reservationsDirty;
+    private static long rrCursor;
     private record Session(ServerLevel level,Ref ref,boolean catalog){}
     private record Listen(boolean enabled,boolean speaker){}
     private record Recent(UUID owner,Ref ref,ServerLevel level,int sat,Reception.Tune tune,Images.Scan capture,String note){}
@@ -46,8 +49,11 @@ public final class Station {
     static final class Job {
         final Ref station;final ServerLevel level;final int sat;final Reception.Tune tune;final long rise,set;final UUID owner;
         Phase phase;Images.Scan scan;String label="";boolean checked;double snr;
+        long failSinceMs=-1;
         Job(ServerPlayer p,At at,int sat,Reception.Tune tune,long rise,long set,Phase phase){this(p.getUUID(),p.level(),at.ref(),sat,tune,rise,set,phase);}
         Job(UUID owner,ServerLevel level,Ref station,int sat,Reception.Tune tune,long rise,long set,Phase phase){this.owner=owner;this.station=station;this.level=level;this.sat=sat;this.tune=tune;this.rise=rise;this.set=set;this.phase=phase;}
+        void resumeFromOutage(long nowMs){if(failSinceMs>=0){if(scan!=null)scan.startMillis+=RecordingRules.outagePauseShiftMs(failSinceMs,nowMs);failSinceMs=-1;}}
+        boolean abnormalStatus(String s){return s!=null&&s.startsWith("链路异常观察中");}
     }
     static int index(WxEntity.Unit u){return Orbits.sat(u.target)==null?33591:u.target;}
     private static Reception.Tune tune(WxEntity.Unit u){return new Reception.Tune(u.hz,u.rate,u.gain,u.polar,(u.setting&1)!=0,(u.setting&2)!=0,Math.clamp(u.volume-60,0,3));}
@@ -70,10 +76,10 @@ public final class Station {
     }
     static void stop(MinecraftServer s){
         // Flush every in-progress scan (with enough rows) into the gallery before clearing session state.
-        for(var owned:JOBS.values())for(Job j:owned.values())if(j.scan!=null&&j.scan.row>=4){j.phase=Phase.RECORDING;finish(null,j,true);}
+        for(var owned:List.copyOf(JOBS.values()))for(Job j:List.copyOf(owned.values()))if(j.scan!=null&&RecordingRules.canSave(j.scan.row))endJob(null,j,true,null);
         try{FILES.submit(()->{}).get(8,TimeUnit.SECONDS);}catch(Exception ignored){}
         try{saveReservations(s).get(2,TimeUnit.SECONDS);}catch(Exception ignored){}
-        Orbits.stop();SESSIONS.clear();NEXT.clear();LISTEN.clear();JOBS.clear();RECENT.clear();FAULTS.clear();FILE_BUSY.clear();Wiring.clear();
+        Orbits.stop();SESSIONS.clear();NEXT.clear();LISTEN.clear();JOBS.clear();RECENT.clear();FAULTS.clear();FILE_BUSY.clear();Wiring.clear();LATEST_SAVE.clear();reservationsDirty=false;
     }
     static At current(ServerPlayer p,Session s){
         if(s==null||s.catalog||s.level!=p.level()||Vec3.atCenterOf(s.ref.pos()).distanceToSqr(p.position())>Math.pow(Math.max(4.5,p.blockInteractionRange()+1.5),2))return null;
@@ -144,9 +150,14 @@ public final class Station {
             case "listen"->{Listen x=LISTEN.getOrDefault(id,new Listen(false,false));LISTEN.put(id,new Listen(!x.enabled,x.speaker));}
             case "speaker"->{Listen x=LISTEN.getOrDefault(id,new Listen(false,false));LISTEN.put(id,new Listen(x.enabled,!x.speaker));}
             case "record","reserve"->startJob(p,a,c.op().equals("reserve"));
-            case "cancel"->{Job j=jobs(id).remove(a.ref());boolean part=j!=null&&j.scan!=null&&j.scan.row>=4;if(part)finish(p,j,true);if(j!=null&&j.phase==Phase.SCHEDULED)saveReservations(p.level().getServer());u.status=part?"任务已取消：部分扫描正在自动解码入库…":"任务已取消";}
-            case "decode"->{Recent result=RECENT.get(recentKey(id,a.ref()));if(result==null){u.status="当前设备没有待解码录制（已完成的录制会自动写入图库）";return;}save(result);}
-            case "gallery"->gallery(p);
+            case "cancel"->{Job j=jobs(id).get(a.ref());if(j==null){u.status="当前设备没有进行中的录制或预约";}else{endJob(p,j,true,"已手动取消");saveReservations(p.level().getServer());reservationsDirty=false;}}
+            case "decode"->{
+                Recent result=RECENT.get(recentKey(id,a.ref()));
+                if(result==null){u.status="当前设备没有待解码录制（已完成的录制会自动写入图库）";return;}
+                if(FILE_BUSY.contains("save:"+result.capture.id)){u.status="该录制正在解码入库中，请稍候…";return;}
+                save(result);
+            }
+            case "gallery"->{gallery(p,c.arg());return;}
             case "view"->view(p,c.arg());
         }
     }
@@ -161,52 +172,125 @@ public final class Station {
         if(later){var pass=Orbits.pass(sat,now,obs);if(sat.geo()||sat.demo()||pass==null){u.status="无可用极轨过境预约";return;}
             only.put(a.ref(),new Job(p,a,sat.id(),tune,pass.rise(),pass.set(),Phase.SCHEDULED));u.status="已预约 "+Orbits.utc(pass.rise());saveReservations(l.getServer());return;}
         var lk=Reception.evaluate(l,a,sat,Orbits.look(sat,now,true,obs),tune);if(!lk.ok()){u.status=lk.reason();return;}
-        var pass=Orbits.pass(sat,now,obs);long end=pass!=null&&pass.rise()<=now?Math.max(now+75,pass.set()):now+(sat.geo()?WxConfig.geoScanSeconds+30:90);
+        var pass=Orbits.pass(sat,now,obs);long end=pass!=null&&pass.set()>now?pass.set():now+(sat.geo()?WxConfig.geoScanSeconds+30:90);
         var job=new Job(p,a,sat.id(),tune,now,end,Phase.RECORDING);job.scan=newScan(a.e().getBlockPos(),sat,now);only.put(a.ref(),job);u.status="录制中";
     }
-    private static void finish(ServerPlayer p,Job job,boolean partial){
-        var scan=job.scan;var a=WxEntity.at(job.level,job.station);
-        if(scan==null||scan.row==0){if(a!=null&&a.u().status.equals("录制中")){a.u().status="没有可用扫描行";a.e().setChanged();}return;}
-        String note=partial?"部分扫描（"+scan.row+" 行）已自动解码入库":"录制完成，已自动解码入库";
+    private static void sendStateIfViewing(ServerPlayer sp,Ref ref){
+        if(sp==null)return;
+        var a=current(sp,SESSIONS.get(sp.getUUID()));
+        if(a!=null&&a.ref().equals(ref))state(sp,a,"state");
+    }
+
+    /** Single terminal path for every job end: removes job from maps first, enforces >=4-row rule, keeps retry handle on failure. */
+    private static void endJob(ServerPlayer p,Job job,boolean partial,String reasonText){
+        var owned=JOBS.get(job.owner);
+        if(owned!=null){owned.remove(job.station,job);if(owned.isEmpty())JOBS.remove(job.owner,owned);}
+        reservationsDirty=true;
+        var scan=job.scan;
+        At a=WxEntity.at(job.level,job.station);
+        boolean pc=a!=null&&a.u()!=null&&a.u().id.equals("station_pc");
+        var server=job.level.getServer();
+        ServerPlayer ownerP=p!=null?p:server.getPlayerList().getPlayer(job.owner);
+        int rows=scan==null?0:scan.row;
+        if(!RecordingRules.canSave(rows)){
+            String msg=reasonText!=null?reasonText+"（有效行 "+rows+"，不足 4 行未入库）":"录制结束：有效行不足（"+rows+" 行），未入库";
+            if(pc){a.u().status=msg;a.e().sync();}
+            job.scan=null;
+            if(ownerP!=null){WxBlock.msg(ownerP,msg);sendStateIfViewing(ownerP,job.station);}
+            return;
+        }
+        String note=partial?"部分扫描（"+rows+" 行）已自动解码入库":"录制完成，已自动解码入库";
+        String slotKey=recentKey(job.owner,job.station);
         var rec=new Recent(job.owner,job.station,job.level,job.sat,job.tune,scan,note);
-        RECENT.put(recentKey(job.owner,job.station),rec);
-        if(a!=null){a.u().status=partial?"录制中止：部分扫描自动解码入库中…":"录制结束：自动解码入库中…";a.e().setChanged();}
-        if(p!=null)WxBlock.msg(p,a!=null?a.u().status:note);
+        RECENT.put(slotKey,rec);LATEST_SAVE.put(slotKey,scan.id);
+        if(pc){a.u().status=partial?"录制中止：部分扫描自动解码入库中…":"录制结束：自动解码入库中…";a.e().sync();}
+        if(ownerP!=null){
+            if(reasonText!=null)WxBlock.msg(ownerP,reasonText+"；已录 "+rows+" 行正在自动解码入库");
+            else if(p!=null)WxBlock.msg(ownerP,note);
+            sendStateIfViewing(ownerP,job.station);
+        }
         save(rec);
     }
     static void tick(MinecraftServer server){
-        long now=Orbits.now();int tick=server.getTickCount();long deadline=System.nanoTime()+3_000_000;boolean queueChanged=false;
+        long now=Orbits.now(),nowMs=System.currentTimeMillis();int tick=server.getTickCount();
+        var removed=new HashSet<Job>();
+        // Pass 1: link & scheduling checks for all jobs (5-tick evaluation cadence once locked; power budget commit every 5 ticks).
         for(var owned:List.copyOf(JOBS.entrySet())){
             var player=server.getPlayerList().getPlayer(owned.getKey());
             for(var j:List.copyOf(owned.getValue().values())){
                 if(j.phase==Phase.SCHEDULED&&now<RecordingRules.preHeatStartEpoch(j.rise,WxConfig.preAosSeconds))continue;
-                var a=WxEntity.at(j.level,j.station);var obs=Orbits.observerAt(j.station.pos());
-                if(now>=j.set||a==null&&j.phase!=Phase.SCHEDULED){owned.getValue().remove(j.station);queueChanged|=j.phase==Phase.SCHEDULED;if(j.scan!=null)finish(player,j,true);continue;}
+                var a=WxEntity.at(j.level,j.station);
+                if(now>=j.set||(a==null&&j.phase!=Phase.SCHEDULED)){
+                    removed.add(j);endJob(player,j,true,now>=j.set?"过境结束":"设备已断开或区块未加载");continue;
+                }
                 if(a==null)continue;
-                var sat=Orbits.sat(j.sat);if(sat==null){owned.getValue().remove(j.station);if(j.scan!=null)finish(player,j,true);continue;}
-                if(tick%5==0||!j.checked){
-                    var lk=Reception.evaluate(j.level,a,sat,Orbits.look(sat,now,true,obs),j.tune);
-                    if(!lk.ok()||lk.budget()==null||!lk.budget().commit(j.level)){
-                        // Pre-heat before AOS and keep trying through the acquisition grace window for obstructed/low-elevation horizons.
-                        if(j.phase==Phase.SCHEDULED&&RecordingRules.withinAcquireGrace(now,j.rise,WxConfig.acquireGraceSeconds)){
-                            j.snr=lk.snr();a.u().status=now<j.rise?"预约预热中（提前检查供电与链路）":"捕获卫星信号中（宽限窗口内）";continue;
-                        }
-                        String why=lk.ok()?"电池电量已耗尽":lk.reason();
-                        owned.getValue().remove(j.station);queueChanged|=j.phase==Phase.SCHEDULED;
-                        if(j.scan!=null&&j.scan.row>=4){finish(player,j,true);}
-                        else{RECENT.remove(recentKey(j.owner,j.station));a.u().status="已中止："+why;}
-                        a.e().setChanged();if(player!=null)WxBlock.msg(player,a.u().status);continue;
+                var sat=Orbits.sat(j.sat);
+                if(sat==null){removed.add(j);endJob(player,j,true,"轨道资料缺失");continue;}
+                if(tick%5!=0&&j.checked&&j.phase==Phase.RECORDING)continue;
+                var obs=Orbits.observerAt(j.station.pos());
+                var lk=Reception.evaluate(j.level,a,sat,Orbits.look(sat,now,true,obs),j.tune);
+                boolean powerOk=lk.budget()!=null&&lk.budget().commit(j.level);
+                boolean healthy=lk.ok()&&powerOk;
+                if(healthy){
+                    boolean recovered=j.failSinceMs>=0;
+                    j.checked=true;j.resumeFromOutage(nowMs);j.label="";j.snr=lk.snr();
+                    if(j.phase==Phase.SCHEDULED){
+                        j.phase=Phase.RECORDING;j.scan=newScan(a.e().getBlockPos(),sat,now);reservationsDirty=true;
+                        a.u().status="已捕获信号，预约开始录制";a.e().setChanged();
+                        sendStateIfViewing(player,j.station);
+                    }else if(recovered&&(j.abnormalStatus(a.u().status))){
+                        a.u().status="录制中";a.e().setChanged();sendStateIfViewing(player,j.station);
                     }
-                    j.checked=true;j.label=lk.reason();j.snr=lk.snr();
-                    if(j.phase==Phase.SCHEDULED){queueChanged=true;j.phase=Phase.RECORDING;j.scan=newScan(a.e().getBlockPos(),sat,now);a.u().status="已捕获信号，预约开始录制";}
+                    continue;
                 }
-                if(j.scan!=null&&System.nanoTime()<deadline){
-                    j.scan.advance(j.level,rowT->Reception.evaluate(j.level,a,sat,Orbits.look(sat,rowT,true,obs),j.tune).snr(),Math.min(1_500_000L,Math.max(0,deadline-System.nanoTime())));
-                    if(j.scan.full()){owned.getValue().remove(j.station);finish(player,j,false);}
+                // Signal fade (SNR below threshold): once recording has started, keep sampling rows and let per-row FEC/APT model it.
+                if(lk.signalFade()&&j.phase==Phase.RECORDING&&j.scan!=null){
+                    j.checked=true;j.resumeFromOutage(nowMs);j.snr=lk.snr();
+                    if(j.abnormalStatus(a.u().status)){a.u().status="录制中";a.e().setChanged();sendStateIfViewing(player,j.station);}
+                    continue;
                 }
-            }if(owned.getValue().isEmpty())JOBS.remove(owned.getKey());
+                // Acquisition window for scheduled jobs (pre-heat through rise + grace): keep retrying without aborting.
+                if(j.phase==Phase.SCHEDULED&&RecordingRules.withinAcquireGrace(now,j.rise,WxConfig.acquireGraceSeconds)){
+                    j.snr=lk.snr();a.u().status=now<j.rise?"预约预热中（提前检查供电与链路）":"捕获卫星信号中（宽限窗口内）";continue;
+                }
+                // Hard failures during an active recording get a short grace window (transient dips tolerated), then abort cleanly.
+                if(j.phase==Phase.RECORDING&&j.scan!=null){
+                    if(j.failSinceMs<0)j.failSinceMs=nowMs;
+                    String why=lk.ok()?"供电不足（电池电量或链路功率耗尽）":lk.reason();
+                    if(nowMs-j.failSinceMs<RecordingRules.hardAbortGraceMs()){
+                        j.snr=lk.snr();a.u().status="链路异常观察中："+why;continue;
+                    }
+                    removed.add(j);endJob(player,j,true,"已中止："+why);continue;
+                }
+                // Scheduled job past acquisition grace with no signal: abort cleanly and remove persisted reservation.
+                String why=lk.ok()?"供电不足":lk.reason();
+                removed.add(j);endJob(player,j,true,"已中止："+why);
+            }
         }
-        if(queueChanged)saveReservations(server);
+        // Pass 2: advance due scan rows in a per-tick rotating order under one global CPU budget (fair across many jobs).
+        var active=new ArrayList<Job>();
+        for(var owned:JOBS.values())for(var j:owned.values())if(j.phase==Phase.RECORDING&&j.scan!=null&&!removed.contains(j)&&RecordingRules.advanceRowsDuringOutage(j.failSinceMs))active.add(j);
+        if(!active.isEmpty()){
+            long rr=rrCursor++;int offset=(int)Math.floorMod(rr,active.size());
+            long deadline=System.nanoTime()+4_000_000L;
+            for(int idx=0;idx<active.size();idx++){
+                long rem=deadline-System.nanoTime();if(rem<=0)break;
+                Job j=active.get((offset+idx)%active.size());
+                var a=WxEntity.at(j.level,j.station);var sat=Orbits.sat(j.sat);if(a==null||sat==null)continue;
+                var obs=Orbits.observerAt(j.station.pos());var tune=j.tune;
+                Map<Long,Double> snrMemo=new HashMap<>();
+                j.scan.advance(j.level,rowT->{
+                    Double cached=snrMemo.get(rowT);if(cached!=null)return cached;
+                    var rl=Reception.evaluate(j.level,a,sat,Orbits.look(sat,rowT,true,obs),tune);
+                    double sn=RecordingRules.rowSnr(rl.ok(),rl.signalFade(),rl.snr());
+                    if(snrMemo.size()<16)snrMemo.put(rowT,sn);
+                    return sn;
+                },rem);
+                j.checked=true;
+                if(j.scan.full()){var pl=server.getPlayerList().getPlayer(j.owner);endJob(pl,j,false,null);}
+            }
+        }
+        if(reservationsDirty){reservationsDirty=false;saveReservations(server);}
         if(tick%20==0){
             for(var s:List.copyOf(SESSIONS.entrySet())){
                 var p=server.getPlayerList().getPlayer(s.getKey());if(p==null){SESSIONS.remove(s.getKey());continue;}
@@ -262,32 +346,76 @@ public final class Station {
         }Protocol.state(p,op,data);
     }
     private static void save(Recent result){
-        String busyKey="save:"+result.capture.id;
+        String busyKey="save:"+result.capture.id,slotKey=recentKey(result.owner,result.ref);
         if(!FILE_BUSY.add(busyKey))return;
+        LATEST_SAVE.put(slotKey,result.capture.id);
         var server=result.level.getServer();
-        FILES.submit(()->{var product=result.capture.decode(Orbits.sat(result.sat).name());boolean ok=Images.save(server,result.owner,product);
-            if(ok)result.capture.png(Images.gallery(server,result.owner).resolve(product.id()+".png"));
-            server.execute(()->{
-            FILE_BUSY.remove(busyKey);
-            String msg=ok?result.note:"图库写入失败，可在本机点「解码」重试";
-            if(ok)RECENT.remove(recentKey(result.owner,result.ref),result);
-            At cur=WxEntity.at(result.level,result.ref);
-            if(cur!=null&&cur.u().id.equals("station_pc")){cur.u().status=msg;cur.e().setChanged();}
-            var sp=server.getPlayerList().getPlayer(result.owner);
-            if(sp!=null){
-                WxBlock.msg(sp,msg);
-                Session sess=SESSIONS.get(result.owner);
-                if(sess!=null&&!sess.catalog&&sess.ref.equals(result.ref)&&cur!=null)state(sp,cur,"state");
-            }
-        });});
+        try{
+            FILES.submit(()->{
+                boolean ok=false;
+                try{
+                    var sat=Orbits.sat(result.sat);
+                    var product=result.capture.decode(sat!=null?sat.name():"卫星 "+result.sat);
+                    ok=Images.save(server,result.owner,product);
+                    if(ok)result.capture.png(Images.gallery(server,result.owner).resolve(product.id()+".png"));
+                }catch(Exception|LinkageError ex){System.err.println("[HamRadio-wxsat] 自动解码/写入图库失败："+ex);}
+                final boolean okF=ok;
+                Runnable done=()->{
+                    try{
+                        String msg=okF?result.note:"图库写入失败，可在本机点「解码」重试";
+                        if(okF)RECENT.remove(slotKey,result);
+                        boolean latest=result.capture.id.equals(LATEST_SAVE.get(slotKey));
+                        var active=JOBS.getOrDefault(result.owner,Map.of()).get(result.ref);
+                        boolean recNow=active!=null&&active.phase==Phase.RECORDING&&active.scan!=null;
+                        boolean mayStatus=RecordingRules.mayUpdateStatus(latest,recNow);
+                        At cur=WxEntity.at(result.level,result.ref);
+                        if(mayStatus&&cur!=null&&cur.u()!=null&&cur.u().id.equals("station_pc")){cur.u().status=msg;cur.e().setChanged();}
+                        var sp=server.getPlayerList().getPlayer(result.owner);
+                        if(sp!=null){
+                            if((okF&&latest&&!recNow)||(!okF&&latest))WxBlock.msg(sp,msg);
+                            else if(okF&&!latest)WxBlock.msg(sp,"此前录制的一份卫星图像已解码写入图库");
+                            Session sess=SESSIONS.get(result.owner);
+                            if(sess!=null&&!sess.catalog&&sess.ref.equals(result.ref)&&cur!=null&&mayStatus)state(sp,cur,"state");
+                        }
+                    }finally{FILE_BUSY.remove(busyKey);}
+                };
+                try{server.execute(done);}catch(Exception ex){FILE_BUSY.remove(busyKey);}
+            });
+        }catch(Exception ex){FILE_BUSY.remove(busyKey);}
     }
-    private static void gallery(ServerPlayer p){
+    private static void gallery(ServerPlayer p,String arg){
         var id=p.getUUID();var server=p.level().getServer();String bk="ui:"+id;if(!FILE_BUSY.add(bk))return;
-        FILES.submit(()->{var cards=Images.cards(server,id);server.execute(()->{FILE_BUSY.remove(bk);if(server.getPlayerList().getPlayer(id)==p)Protocol.state(p,"gallery",Map.of("images",cards));});});
+        int page=0;try{if(arg!=null&&!arg.isBlank())page=Integer.parseInt(arg.trim());}catch(NumberFormatException ignored){}
+        final int wantPage=Math.max(0,page);
+        try{
+            FILES.submit(()->{
+                Images.GalleryPage gp;
+                try{gp=Images.galleryPage(server,id,wantPage);}catch(Exception ex){gp=new Images.GalleryPage(List.of(),0,1,0);}
+                final var out=gp;
+                try{server.execute(()->{
+                    try{
+                        if(server.getPlayerList().getPlayer(id)==p){
+                            var m=new LinkedHashMap<String,Object>();m.put("images",out.cards());m.put("page",out.page());m.put("pages",out.pages());m.put("total",out.total());
+                            Protocol.state(p,"gallery",m);
+                        }
+                    }finally{FILE_BUSY.remove(bk);}
+                });}catch(Exception ex){FILE_BUSY.remove(bk);}
+            });
+        }catch(Exception ex){FILE_BUSY.remove(bk);}
     }
     private static void view(ServerPlayer p,String name){
         var id=p.getUUID();var server=p.level().getServer();String bk="ui:"+id;if(!FILE_BUSY.add(bk))return;
-        FILES.submit(()->{var image=Images.get(server,id,name);server.execute(()->{FILE_BUSY.remove(bk);if(image!=null&&server.getPlayerList().getPlayer(id)==p)Protocol.state(p,"image",Images.packet(image));});});
+        try{
+            FILES.submit(()->{
+                Images.Product image;
+                try{image=Images.get(server,id,name);}catch(Exception ex){image=null;}
+                final var found=image;
+                try{server.execute(()->{
+                    try{if(found!=null&&server.getPlayerList().getPlayer(id)==p)Protocol.state(p,"image",Images.packet(found));}
+                    finally{FILE_BUSY.remove(bk);}
+                });}catch(Exception ex){FILE_BUSY.remove(bk);}
+            });
+        }catch(Exception ex){FILE_BUSY.remove(bk);}
     }
     static void move(ServerLevel l,WxEntity e){
         var u=e.units[MAIN];if(u==null)return;long t=l.getGameTime();

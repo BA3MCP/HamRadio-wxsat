@@ -323,17 +323,26 @@ public final class Images {
     }
 
     record Card(String id, String sat, long utc, int missingRows, int missingPixels) {}
+    record GalleryPage(List<Card> cards, int page, int pages, int total) {}
 
-    static List<Card> cards(MinecraftServer server, UUID owner) {
+    static List<Card> cards(MinecraftServer server, UUID owner) { return galleryPage(server, owner, 0).cards(); }
+
+    /** Paged newest-first gallery listing: only JSON files on the requested page are parsed. */
+    static GalleryPage galleryPage(MinecraftServer server, UUID owner, int page) {
         var p = gallery(server, owner);
-        if (!Files.isDirectory(p)) return List.of();
+        if (!Files.isDirectory(p)) return new GalleryPage(List.of(), 0, 1, 0);
         try (var list = Files.list(p)) {
-            return list.filter(q -> q.getFileName().toString().endsWith(".json"))
-                    .sorted(Comparator.comparingLong(Images::modified).reversed()).limit(LIMIT)
+            var files = list.filter(q -> q.getFileName().toString().endsWith(".json"))
+                    .sorted(Comparator.comparingLong(Images::modified).reversed()).toList();
+            int total = files.size(), ps = RecordingRules.pageSize();
+            int pages = RecordingRules.pageCount(total, ps);
+            int actual = RecordingRules.clampPage(page, total, ps);
+            var cards = files.stream().skip((long) actual * ps).limit(ps)
                     .map(Images::read).filter(Objects::nonNull)
                     .map(x -> new Card(x.id, x.sat, x.utc, x.missingRows, x.missingPixels)).toList();
-        } catch (IOException e) {
-            return List.of();
+            return new GalleryPage(cards, actual, pages, total);
+        } catch (IOException | RuntimeException e) {
+            return new GalleryPage(List.of(), 0, 1, 0);
         }
     }
 

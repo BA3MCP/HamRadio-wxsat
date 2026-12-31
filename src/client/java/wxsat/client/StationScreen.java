@@ -47,6 +47,9 @@ final class StationScreen extends Screen {
    private final boolean catalog;
    private final Screen back;
    private JsonArray gallery = new JsonArray();
+   private int galleryPage;
+   private int galleryPages = 1;
+   private int galleryTotal;
    private Images.Product image;
    private final Deque<byte[]> cascade = new ArrayDeque<>();
    private byte[] spec = new byte[64];
@@ -86,6 +89,9 @@ final class StationScreen extends Screen {
             break;
          case "gallery":
             this.gallery = arr(data, "images");
+            this.galleryPage = num(data, "page");
+            this.galleryPages = Math.max(1, num(data, "pages"));
+            this.galleryTotal = num(data, "total");
             this.card = 0;
             this.page = 3;
             this.init();
@@ -226,7 +232,7 @@ final class StationScreen extends Screen {
          );
       } else {
          if (this.pc) {
-            this.row(26, new String[]{"接收", "链路", "任务", "图库"}, () -> this.page(0), () -> this.page(1), () -> this.page(2), () -> this.send("gallery", ""));
+            this.row(26, new String[]{"接收", "链路", "任务", "图库"}, () -> this.page(0), () -> this.page(1), () -> this.page(2), () -> this.send("gallery", "0"));
             if (this.page == 0) {
                int cw = (this.w - 14) / 4;
                this.freq = this.edit("频率 Hz", 7, 49, cw * 2 - 3, lng(this.state, "hz") + "");
@@ -268,11 +274,13 @@ final class StationScreen extends Screen {
             } else if (this.page == 3) {
                this.row(
                   this.h - 23,
-                  new String[]{"上一条", "下一条", "打开"},
+                  new String[]{"上一页", "上一条", "下一条", "下一页", "打开"},
+                  () -> { if (this.galleryPage > 0) this.send("gallery", String.valueOf(this.galleryPage - 1)); },
                   () -> this.card = Math.max(0, this.card - 1),
                   () -> this.card = Math.min(Math.max(0, this.gallery.size() - 1), this.card + 1),
+                  () -> { if (this.galleryPage + 1 < this.galleryPages) this.send("gallery", String.valueOf(this.galleryPage + 1)); },
                   () -> {
-                     if (!this.gallery.isEmpty()) {
+                     if (!this.gallery.isEmpty() && this.card < this.gallery.size()) {
                         this.send("view", str(this.gallery.get(this.card).getAsJsonObject(), "id"));
                      }
                   }
@@ -623,7 +631,7 @@ final class StationScreen extends Screen {
    }
 
    private void renderGallery(GuiGraphicsExtractor g) {
-      this.label(g, "个人图库（最近 8 张）", 52);
+      this.label(g, "个人图库（第 " + (this.galleryPage + 1) + "/" + this.galleryPages + " 页，共 " + this.galleryTotal + " 张）", 52);
       int i = 0;
 
       for (JsonElement e : this.gallery) {
@@ -633,7 +641,7 @@ final class StationScreen extends Screen {
       }
 
       if (this.gallery.isEmpty()) {
-         this.text(g, "尚无图像。录制结束后点击解码。", 8, 72, -5587514);
+         this.text(g, this.galleryTotal == 0 ? "尚无图像。录制结束后会自动解码入库。" : "本页没有可显示的图像记录。", 8, 72, -5587514);
       }
    }
 

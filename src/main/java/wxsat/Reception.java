@@ -28,6 +28,8 @@ final class Reception {
     record Hop(At stage,Link wire,boolean backwards){}
     record Lock(String reason,double snr,double error,double dbm,double doppler,double noise,At antenna,Wiring.Budget budget,List<String> lines){
         boolean ok(){return reason.isEmpty();}
+        /** Low SNR below decode threshold is a propagation fade handled per row, not a hard wiring/power/RF failure. */
+        boolean signalFade(){return reason!=null&&reason.startsWith("信噪比不足");}
     }
     record Tune(long hz,int rate,int gain,String polar,boolean bias,boolean doppler,int sdr){}
     static final class Search {String reason="找不到有效的天线 → SDR → 电脑路径";int remaining=144;}
