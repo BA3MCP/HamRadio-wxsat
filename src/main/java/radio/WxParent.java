@@ -48,5 +48,10 @@ public final class WxParent {
         if(d.battery())d.chargeTo(d.energy-amount);else{d.energy-=amount;d.setChanged();}return true;
     }
     public static double efficiency(long length){return RadioPhysics.powerEfficiency(length);}
+    /** ITU-R P.372-14 antenna thermal+external noise floor (excludes receiver NF, which wxsat models via Friis). */
+    public static double noiseFloorDbm(long hz,int bwHz){
+        var p=ReceiverNoise.parts(hz,Math.max(1,bwHz),1,1.0,0,0);
+        return RadioPhysics.addDbm(p.thermal(),p.external());
+    }
     private WxParent(){}
 }

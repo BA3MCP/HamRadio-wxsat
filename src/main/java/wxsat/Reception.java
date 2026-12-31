@@ -19,6 +19,7 @@ import java.util.*;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.phys.Vec3;
+import radio.WxParent;
 import static wxsat.Catalog.*;
 import static wxsat.WxEntity.*;
 
@@ -36,6 +37,7 @@ final class Reception {
         if(pc.u().failed)return fail("电脑故障：潜行持铁锭右键修复");
         var power=new Wiring.Budget();if(!power.add(l,pc,pc.u().model().watts()))return fail(power.problem);
         if(look==null)return fail("轨道资料缺失或已过期");if(look.el()<=0)return fail("卫星在地平线以下");
+        if(!Orbits.transmitterOnAir(sat,Orbits.now()))return fail("该星下行发射机处于停播窗口（非天线故障；可在 realism.properties 关闭 realistic_schedule）");
         if(tune.rate()<sat.width()*2)return fail("采样率不足：最低 "+sat.width()*2+" 样本/秒");
         Search q=new Search();List<DataPath> receivers=new ArrayList<>();
         for(int i=USB1;i<=USB2;i++)if(pc.e().units[i]!=null)receivers.add(new DataPath(new At(pc.e(),i,pc.e().units[i]),List.of(),i-USB1,true,0));
@@ -100,12 +102,15 @@ final class Reception {
         double degrees=spec.beam()<180?alignment(az,el,look):0;
         if(spec.beam()<80&&degrees>spec.beam()*1.6)return fail(String.format(Locale.ROOT,"天线未对准，误差 %.1f°，波束 %.1f°",degrees,spec.beam()));
         double effGain=spec.gain()-Math.min(27,12*Math.pow(degrees/Math.max(5,spec.beam()),2));
-        double pol=polarLoss(spec.polar(),sat.polar())+polarLoss(tune.polar(),sat.polar())*.45;
+        double pol=polarLoss(spec.polar(),sat.polar(),degrees)+polarLoss(tune.polar(),sat.polar(),degrees*.5)*.45;
+        double swrEst=estimatedSwr(spec,sat.hz()),gEst=(swrEst-1)/(swrEst+1);
+        double mismatchDb=-10*Math.log10(Math.max(.2,1-gEst*gEst)),coaxSwrFactor=1+.12*(swrEst-1);
         double fs=32.45+20*Math.log10(mhz)+20*Math.log10(Math.max(1,look.km()));
         double sky=l.isRaining()&&mhz>1000?.18/Math.max(.17,Math.sin(Math.toRadians(look.el()))):0;
-        double input=sat.eirp()+effGain-pol-fs-sky,dbm=input,net=1,factor=1;
+        double input=sat.eirp()+effGain-pol-mismatchDb-fs-sky,dbm=input,net=1,factor=1;
         long carrier=sat.hz();double doppler=look.doppler();
         lines.add(String.format(Locale.ROOT,"%s %.1f dBi，偏轴 %.1f°，极化损失 %.1f dB",spec.zh(),effGain,degrees,pol));
+        if(mismatchDb>0.12)lines.add(String.format(Locale.ROOT,"天线端失配 −%.2f dB（估算驻波 %.2f，馈线驻波损耗 ×%.2f）",mismatchDb,swrEst,coaxSwrFactor));
         boolean[] biased=new boolean[route.size()];boolean dc=tune.bias();
         for(int i=0;i<route.size();i++){
             var stage=route.get(i);var u=stage.stage.u();
@@ -126,8 +131,11 @@ final class Reception {
                     if(!powered)lines.add(u.model().zh()+" 未获得偏置");
                     if(id.equals("mast_box")&&u.setting==2){gain=-.8;nf=.8;}
                 }else if(id.equals("inline_bpf")){
-                    long centre=u.setting%2==0?137_500_000:1_694_100_000;double bw=u.setting%2==0?3e6:24e6;
-                    gain=-.8-Math.clamp((Math.abs(carrier+doppler-centre)-bw/2)/(bw/2)*23,0,35);nf=-gain;
+                    long[] centers={137_500_000L,137_900_000L,1_687_100_000L,1_694_100_000L};
+                    int preset=Math.floorMod(u.setting,4);long centre=centers[preset];double bw=preset<2?3e6:4e6;
+                    // 4th-order Butterworth bandpass skirt, ~0.9 dB insertion loss, 42 dB stopband limit.
+                    double ratio=Math.abs(carrier+doppler-centre)/(bw/2);
+                    gain=Math.max(-42,-.9-10*Math.log10(1+Math.pow(ratio,8)));nf=-gain;
                 }else if(id.equals("inline_att")){gain=-new int[]{3,6,10,20}[u.setting];nf=-gain;}
                 else if(id.equals("inline_down")){
                     if(!budget.add(l,stage,2))return fail(budget.problem);
@@ -138,13 +146,13 @@ final class Reception {
                 if(h.backwards()){gain-=12;nf+=12;lines.add(u.model().zh()+"：方向接反");}
                 factor=noiseFactor(factor,net,pow(nf));net*=pow(gain);dbm+=gain;lines.add(String.format(Locale.ROOT,"%s %+.1f dB",u.model().zh(),gain));
             }
-            double loss=Wiring.loss(h.wire,carrier/1e6);factor=noiseFactor(factor,net,pow(loss));net*=pow(-loss);dbm-=loss;
+            double loss=Wiring.loss(h.wire,carrier/1e6)*coaxSwrFactor;factor=noiseFactor(factor,net,pow(loss));net*=pow(-loss);dbm-=loss;
             lines.add(String.format(Locale.ROOT,"%s %d 格 −%.2f dB",h.wire.line().equals("hardline_reel")?"馈管":"软同轴",h.wire.length(),loss));
         }
         double data=path.digital();
         if(data>0){factor=noiseFactor(factor,net,pow(data));net*=pow(-data);dbm-=data;lines.add(String.format(Locale.ROOT,"数字链路超长 −%.2f dB（USB 抖动 / 网线码率）",data));}
         factor=noiseFactor(factor,net,pow(sdr.u().id.equals("sdr_node")?2.3:3.5));
-        double nf=10*Math.log10(factor),snr=input-(-174+10*Math.log10(sat.width())+nf),err=carrier+doppler-(tune.hz()+(tune.doppler()?doppler:0));
+        double nf=10*Math.log10(factor),noiseFloor=WxParent.noiseFloorDbm(sat.hz(),sat.width()),snr=input-(noiseFloor+nf),err=carrier+doppler-(tune.hz()+(tune.doppler()?doppler:0));
         String reason="";double bwLimit=(tune.rate()-sat.width())/2.;
         if(Math.abs(err)>Math.min(bwLimit,Math.max(2500,sat.width()*.24)))reason="载波未在解调通带：请调谐或开启多普勒校正";
         else if(dbm+tune.gain()>-32)reason="ADC 过载：降低增益或串接衰减器";
@@ -152,7 +160,22 @@ final class Reception {
         else if(snr<sat.threshold())reason=String.format(Locale.ROOT,"信噪比不足（%.1f / %.1f dB）",snr,sat.threshold());
         return new Lock(reason,snr,err,dbm,doppler,nf,antenna,budget,lines);
     }
-    static double polarLoss(String actual,String expected){return actual.equals(expected)?0:(actual.equals("LINEAR")||expected.equals("LINEAR"))?3:22;}
+    static double polarLoss(String actual,String expected){return polarLoss(actual,expected,0);}
+    /** Polarization mismatch loss including off-axis axial-ratio degradation for circular feeds. */
+    static double polarLoss(String actual,String expected,double offAxis){
+        boolean c1="RHCP".equals(actual)||"LHCP".equals(actual),c2="RHCP".equals(expected)||"LHCP".equals(expected);
+        if(c1&&c2){
+            if(!actual.equals(expected))return Math.max(7,22-.35*Math.max(0,offAxis));
+            return Math.min(1.5,Math.max(0,offAxis)*.012);
+        }
+        if(actual.equals(expected))return 0;
+        return 3;
+    }
+    static double estimatedSwr(Catalog.Model spec,long hz){
+        double mhz=hz/1e6,c=(spec.lowMHz()+spec.highMHz())/2.0,span=Math.max(1,(spec.highMHz()-spec.lowMHz())/2.0);
+        double off=Math.min(2.5,Math.abs(mhz-c)/span);
+        return 1.12+1.25*off*off*off;
+    }
     static At rotator(ServerLevel l,WxEntity antenna){
         BlockPos p=antenna.getBlockPos().below();if(!l.hasChunkAt(p)||!(l.getBlockEntity(p) instanceof WxEntity d))return null;
         var u=d.units[MAIN];return u!=null&&u.id.equals("rotator")&&!u.failed?new At(d,MAIN,u):null;

@@ -35,9 +35,9 @@ import net.minecraft.world.level.storage.LevelResource;
  * 卫星成像：读 Minecraft 地形。
  *
  * <p>尺度按现实走：1 格 = 1 米。每颗星一幅图能拍多大由它自己的幅宽决定——
- * APT 909 像素 × 4 km = 3636 km，LRPT 909 × 3 km，AHRPT 909 × 3.2 km，
- * HRIT 全盘 909 × 16 km。所以像素间距就是 4000 / 3000 / 3200 / 16000 格，
- * 一行前进 0.9 个像素间距，与 2 行/秒、7 km/s 的地面速度对得上。
+ * APT 909 像素 × 4 km、LRPT 909 × 3 km、HRIT 扇区 909 × 16 km。极轨成像逐行取该行时刻的
+ * TLE 星下点位置与轨道航向，沿垂直轨道方向铺像素；按真实行速率推进（默认 0.5 秒/行）。
+ * 静止轨道 HRIT 以观测站为中心截取可见扇区，在扫描周期内逐行铺出。
  *
  * <p>成像只通过非阻塞的 {@code getChunkNow} 读取当前已加载的区块，不在服务端 tick
  * 线程上同步生成未加载区块；未加载像素先按缺块处理，区块就绪后的下一次成像会正常采到。
@@ -53,7 +53,14 @@ public final class Images {
     static final int ROWS = 120;
     static final int W = Apt.VIDEO;
 
-    public record Product(String id, String sat, long utc, int missingRows, int missingPixels, byte[] visible, byte[] infrared, byte[] land, String dropped) {
+    public record Product(String id, String sat, long utc, int missingRows, int missingPixels, byte[] visible, byte[] infrared, byte[] land, String dropped, String downlink, String fecInfo) {
+        public Product {
+            if (downlink == null) downlink = "APT";
+            if (fecInfo == null) fecInfo = "";
+        }
+        public Product(String id, String sat, long utc, int missingRows, int missingPixels, byte[] visible, byte[] infrared, byte[] land, String dropped) {
+            this(id, sat, utc, missingRows, missingPixels, visible, infrared, land, dropped, "APT", "");
+        }
         public int pixel(int mode, int index) {
             if (index < 0 || index >= N * N) return 0;
             int row = index / N;
@@ -78,11 +85,20 @@ public final class Images {
         };
     }
 
+    @FunctionalInterface
+    interface RowSignal { double snrAt(long rowUtcSec); }
+
     static final class Scan {
         final UUID id = UUID.randomUUID();
         final BlockPos pos;
         final long started;
         final long seed;
+        final String mode;
+        final double rowSeconds;
+        final boolean geo;
+        final double threshold;
+        final radio.orbit.Orbit orbit;
+        final double centerLat, centerLon;
         final byte[][] a = new byte[ROWS][W];
         final byte[][] b = new byte[ROWS][W];
         final byte[][] m = new byte[ROWS][W];
@@ -90,55 +106,93 @@ public final class Images {
         int row, col, bad, sample;
         double bearing;
         double pixel = 4000;
-        /** 轨道走向，0 为正北。地面站按卫星方位角喂进来。 */
-        double rowMetres() { return pixel * 0.9; }
+        long startMillis;
+        int rsCorrected, rsUncorrected, segLost, segOk, nightRows;
+        String lastStage = "待机";
 
-        Scan(BlockPos pos, long utc) {
+        Scan(BlockPos pos, long utc) { this(pos, utc, "APT", 0.5, false, null, 4.0, Geo.latOf(pos.getZ()), Geo.lonOf(pos.getX())); }
+
+        Scan(BlockPos pos, long utc, String mode, double rowSeconds, boolean geo, radio.orbit.Orbit orbit, double threshold, double centerLat, double centerLon) {
             this.pos = pos;
             this.started = utc;
+            this.startMillis = System.currentTimeMillis();
             this.seed = id.getMostSignificantBits() ^ utc;
+            this.mode = mode == null ? "APT" : mode;
+            this.rowSeconds = Math.max(0.05, rowSeconds);
+            this.geo = geo;
+            this.orbit = orbit;
+            this.threshold = threshold;
+            this.pixel = pixelMetres(this.mode);
+            this.centerLat = centerLat;
+            this.centerLon = centerLon;
+            this.bearing = 0;
         }
 
         boolean full() { return row == ROWS; }
 
-        void step(ServerLevel level, Orbits.Sat sat, double snr, long millisLimit) {
-            if (sat != null) pixel = pixelMetres(sat.mode());
-            long end = System.nanoTime() + millisLimit;
-            while (row < ROWS && System.nanoTime() < end) {
-                while (col < W && System.nanoTime() < end) {
-                    sample(level, col);
-                    col++;
-                }
-                if (col == W) {
-                    finishRow(level, snr);
-                    row++;
-                    col = 0;
-                }
+        /** Due rows are driven by real elapsed time (default 0.5 s/line) and bounded per tick by CPU budget. */
+        void advance(ServerLevel level, RowSignal signal, long budgetNanos) {
+            long end = System.nanoTime() + budgetNanos;
+            long elapsedMs = Math.max(0, System.currentTimeMillis() - startMillis);
+            int targetRow = Math.min(ROWS, (int) Math.floor(elapsedMs / (rowSeconds * 1000.0)) + 1);
+            while (row < targetRow && row < ROWS && System.nanoTime() < end) {
+                double rowSec = started + row * rowSeconds;
+                double rowSn = signal.snrAt((long) Math.floor(rowSec));
+                sampleRow(level, rowSec);
+                decodeRow(rowSn, (long) Math.floor(rowSec));
+                row++;
+                col = 0;
             }
         }
 
-        private void sample(ServerLevel level, int c) {
-            long utc = started + (long) row * 500L;
-            double ec = (c - (W - 1) / 2.0) * pixel;
-            double nr = (row - ROWS / 2.0) * rowMetres();
-            double cosB = Math.cos(Math.toRadians(bearing)), sinB = Math.sin(Math.toRadians(bearing));
-            int x = pos.getX() + (int) Math.round(nr * sinB + ec * cosB);
-            int z = pos.getZ() + (int) Math.round(nr * cosB - ec * sinB);
+        /** Keep old signature safe for any external caller; uses fixed SNR for time-driven rows. */
+        void step(ServerLevel level, Orbits.Sat sat, double snr, long millisLimit) { advance(level, t -> snr, millisLimit); }
+
+        private double[] rowCrossTrackHeading(double rowSec) {
+            if (!geo && orbit != null) {
+                var sp = Orbits.subPointAt(orbit, rowSec);
+                double[] sA = Orbits.subPointAt(orbit, rowSec - 3); double[] sB = Orbits.subPointAt(orbit, rowSec + 3);
+                if (sp != null && sA != null && sB != null) {
+                    bearing = Geo.bearing(sA[0], sA[1], sB[0], sB[1]);
+                    return sp;
+                }
+            }
+            return new double[] {centerLat, centerLon, 0};
+        }
+
+        private void sampleRow(ServerLevel level, double rowSec) {
+            double[] sp = rowCrossTrackHeading(rowSec);
+            double hRad = Math.toRadians(bearing);
+            for (int c = 0; c < W; c++) {
+                double crossM = (c - (W - 1) / 2.0) * pixel;
+                double northM, eastM;
+                if (!geo && orbit != null) {
+                    // Cross-track perpendicular to satellite ground track, centered on sub-satellite point.
+                    northM = -Math.sin(hRad) * crossM;
+                    eastM = Math.cos(hRad) * crossM;
+                } else {
+                    bearing = 0;
+                    northM = (row - ROWS / 2.0) * pixel * 0.9;
+                    eastM = crossM;
+                }
+                double[] ll = Geo.offset(sp[0], sp[1], northM, eastM);
+                int x = (int) Math.round(Geo.xOf(ll[1])), z = (int) Math.round(Geo.zOf(ll[0]));
+                samplePixel(level, x, z, ll[0], ll[1], (long) Math.floor(rowSec * 1000L), row, c);
+            }
+        }
+
+        private void samplePixel(ServerLevel level, int x, int z, double lat, double lon, long utcMs, int r, int c) {
             byte vis = Signal.MISSING, ir = Signal.MISSING, mat = 0;
-            // 非阻塞读取已加载区块：不在成像预算内触发世界生成，避免单区块生成把 tick 拖长数倍于预算
+            // 非阻塞读取已加载区块：不在成像预算内触发世界生成，未加载像素保留紫色缺块
             var chunk = level.getChunkSource().getChunkNow(x >> 4, z >> 4);
             if (chunk != null) {
                 int sy = chunk.getHeight(Heightmap.Types.WORLD_SURFACE, x & 15, z & 15);
                 BlockState state = null;
-                // 屏障、光源、结构空位没有地图色，往下找第一个有颜色的方块
                 var cursor = new BlockPos.MutableBlockPos();
                 for (int k = 0; k < 6 && sy > level.getMinY(); k++, sy--) {
                     cursor.set(x, sy, z);
                     var s = chunk.getBlockState(cursor);
-                    if (s.getMapColor(level, cursor) != MapColor.NONE) {
-                        state = s;
-                        break;
-                    }
+                    if (s.getMapColor(level, cursor) != MapColor.NONE) { state = s; break; }
                 }
                 if (state != null) {
                     boolean fluid = !state.getFluidState().isEmpty();
@@ -148,9 +202,9 @@ public final class Images {
                             : state.is(Blocks.SAND) || state.is(Blocks.RED_SAND) ? 5 : 0);
                     int color = state.getMapColor(level, cursor).col;
                     int lum = (int) (.2126 * (color >> 16 & 255) + .7152 * (color >> 8 & 255) + .0722 * (color & 255));
-                    double lat = Geo.latOf(z), lon = Geo.lonOf(x);
-                    double cloud = Earth.cloud(lat, lon, utc);
-                    double sun = Geo.sunUp(lat, lon, utc);
+                    long utcSec = utcMs / 1000L;
+                    double cloud = Earth.cloud(lat, lon, utcSec);
+                    double sun = Geo.sunUp(lat, lon, utcSec);
                     if (fluid) lum = state.is(Blocks.LAVA) ? 200 : 40;
                     double refl = (lum / 255.0) * (1 - cloud * 0.75) + 0.80 * cloud;
                     vis = (byte) Math.clamp(Math.round(refl * (0.06 + 0.94 * sun) * 255), 0, 254);
@@ -159,41 +213,52 @@ public final class Images {
                     ir = (byte) Math.clamp(Math.round((1 - (top - 198) / 96.0) * 255), 0, 254);
                 }
             }
-            a[row][c] = vis;
-            b[row][c] = ir;
-            m[row][c] = mat;
+            a[r][c] = vis;
+            b[r][c] = ir;
+            m[r][c] = mat;
         }
 
-        private void finishRow(ServerLevel level, double snr) {
+        private void decodeRow(double snr, long rowUtcSec) {
             byte[] va = a[row], vb = b[row], vm = m[row];
+            boolean[] wasMissing = new boolean[W];
             for (int c = 0; c < W; c++) {
-                if (va[c] == Signal.MISSING) { vm[c] = 0; vb[c] = Signal.MISSING; }
+                if (va[c] == Signal.MISSING) { wasMissing[c] = true; vm[c] = 0; vb[c] = Signal.MISSING; }
             }
-            var tele = new byte[Apt.TELE];
-            tele[0] = 0x7e;
-            tele[1] = 0x7e;
-            tele[2] = 0x7e;
-            for (int k = 3; k < Apt.TELE; k++) tele[k] = (byte) ((seed >>> (k % 8)) & 0x0f);
-            byte[] ta = new byte[W], tb = new byte[W];
-            for (int c = 0; c < W; c++) {
-                ta[c] = va[c] == Signal.MISSING ? 0 : va[c];
-                tb[c] = vb[c] == Signal.MISSING ? 0 : vb[c];
-            }
-            var line = new Apt.Line(ta, tb, tele);
             var rnd = new SplittableRandom(seed + row * 0x9E37L);
             double amp = 0.35 + 0.65 * Math.clamp((snr + 6) / 24.0, 0, 1);
-            var rx = Apt.demodulate(Apt.modulate(line, amp, snr, rnd), amp);
-            ok[row] = rx != null;
-            if (rx == null) {
-                bad++;
+            if (mode.equals("LRPT")) {
+                var res = DigitalLink.lrptRow(va, vb, vm, snr, threshold, seed + row * 0x51F15EEL, W);
+                for (int c = 0; c < W; c++) if (wasMissing[c]) va[c] = Signal.MISSING;
+                ok[row] = res.rowLocked();
+                rsCorrected += res.rsCorrected(); rsUncorrected += res.uncorrectableUnits(); lastStage = res.stage();
+                if (!ok[row]) bad++;
+            } else if (mode.equals("HRIT")) {
+                var res = DigitalLink.hritRow(va, vb, vm, snr, threshold, seed + row * 0x7F4A7C15L, W);
+                ok[row] = res.rowLocked();
+                segLost += res.uncorrectableUnits(); segOk += res.unitsOk(); lastStage = res.stage();
+                if (!ok[row]) bad++;
             } else {
+                // APT: nighttime channels A & B both carry infrared (NOAA night mode); daytime A visible, B infrared.
+                double sun = Geo.sunUp(centerLat, centerLon, rowUtcSec);
+                boolean night = sun < 0.03;
+                if (night) nightRows++;
+                var tele = new byte[Apt.TELE];
+                tele[0] = 0x7e; tele[1] = 0x7e; tele[2] = 0x7e;
+                for (int k = 3; k < Apt.TELE; k++) tele[k] = (byte) ((seed >>> (k % 8)) & 0x0f);
+                byte[] ta = new byte[W], tb = new byte[W];
                 for (int c = 0; c < W; c++) {
-                    if (va[c] == Signal.MISSING) {
-                        va[c] = Signal.MISSING;
-                    } else {
-                        va[c] = rx.a()[c];
+                    byte srcA = night ? vb[c] : va[c];
+                    ta[c] = srcA == Signal.MISSING ? 0 : srcA;
+                    tb[c] = vb[c] == Signal.MISSING ? 0 : vb[c];
+                }
+                var rx = Apt.demodulateSearched(Apt.modulate(new Apt.Line(ta, tb, tele), amp, snr, rnd), amp);
+                ok[row] = rx.line() != null;
+                if (rx.line() == null) { bad++; lastStage = "APT 同步丢失（丢行）"; }
+                else {
+                    lastStage = rx.shift() != 0 ? "APT 锁定偏移 " + rx.shift() + " 采样（行倾斜）" : "APT 1040 Hz 同步锁定";
+                    for (int c = 0; c < W; c++) {
+                        if (!wasMissing[c]) { va[c] = rx.line().a()[c]; vb[c] = rx.line().b()[c]; }
                     }
-                    vb[c] = vb[c] == Signal.MISSING ? Signal.MISSING : rx.b()[c];
                 }
             }
             for (int c = 0; c < W; c++) if (va[c] != Signal.MISSING) { sample = Byte.toUnsignedInt(va[c]); break; }
@@ -225,7 +290,11 @@ public final class Images {
                     if (vis[idx] == Signal.MISSING) missing++;
                 }
             }
-            return new Product(id.toString(), sat, started, gaps, missing, vis, ir, mat, dropped.toString());
+            String fec;
+            if (mode.equals("LRPT")) fec = "RS 已纠码字 " + rsCorrected + " · 不可纠突发 " + rsUncorrected + " 块 · " + lastStage;
+            else if (mode.equals("HRIT")) fec = "段校验通过 " + segOk + " / 丢弃 " + segLost + " 段 · " + lastStage;
+            else fec = "1040 Hz 同步相关解调 · 丢行 " + bad + (nightRows > 0 ? " · 夜间 A/B 双红外通道" : " · 白天 A 可见 B 红外");
+            return new Product(id.toString(), sat, started, gaps, missing, vis, ir, mat, dropped.toString(), mode, fec);
         }
 
         /** 原始分辨率 PNG。 */
@@ -315,9 +384,12 @@ public final class Images {
 
     static Map<String, Object> packet(Product p) {
         Base64.Encoder enc = Base64.getEncoder();
-        return Map.of("id", p.id, "sat", p.sat, "utc", p.utc, "rows", p.missingRows, "pixels", p.missingPixels,
-                "visible", enc.encodeToString(p.visible), "infrared", enc.encodeToString(p.infrared),
-                "land", enc.encodeToString(p.land), "drops", p.dropped);
+        var m = new LinkedHashMap<String, Object>();
+        m.put("id", p.id); m.put("sat", p.sat); m.put("utc", p.utc); m.put("rows", p.missingRows); m.put("pixels", p.missingPixels);
+        m.put("visible", enc.encodeToString(p.visible)); m.put("infrared", enc.encodeToString(p.infrared));
+        m.put("land", enc.encodeToString(p.land)); m.put("drops", p.dropped);
+        m.put("downlink", p.downlink); m.put("fec", p.fecInfo);
+        return m;
     }
 
     private Images() {}

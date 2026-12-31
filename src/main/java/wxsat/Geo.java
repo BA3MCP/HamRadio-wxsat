@@ -16,47 +16,53 @@
 package wxsat;
 
 /**
- * 世界坐标与真实经纬度的换算。
+ * 世界坐标与真实经纬度的换算（与母模组观测原点一致，默认北京 39.9042°N / 116.4074°E）。
  *
- * <p>世界原点 (0,0) 就是北京，天安门一带取 39.90°N / 116.41°E；1 格 = 1 米，
- * +x 向东、+z 向南（Minecraft 原生方向）。所以 (0,-1000) 是北京往南 1 km，
- * (1000,0) 是往东 1 km。这个换算同时用于观测点定位和卫星足迹。
+ * <p>遵循 Minecraft 坐标习惯：+x 向东（经度增大）、+z 向南（纬度减小）。1 格 = 1 米。
+ * 原点可在 {@code realism.properties} 覆盖，默认取母模组 SatelliteService 的观测点。
  */
 public final class Geo {
-    public static final double ORIGIN_LAT = 39.90;
-    public static final double ORIGIN_LON = 116.41;
-    /** 每度纬度对应的米数，地球平均子午线弧长。 */
-    public static final double METRE_PER_DEG = 111_320.0;
-    /** 1 格 = 1 米。 */
+    public static double ORIGIN_LAT = 39.9042;
+    public static double ORIGIN_LON = 116.4074;
+    public static final double EARTH_RADIUS_M = 6_371_000.0;
+    /** 每度纬度的平均球面子午线弧长（米）。 */
+    public static final double METRE_PER_DEG = Math.PI * EARTH_RADIUS_M / 180.0;
     public static final double METRE_PER_BLOCK = 1.0;
-    /** 高分辨率气象卫星的星下点像素间距，APT / LRPT 都是 4 km。 */
     public static final double APT_KM_PER_PIXEL = 4.0;
-    /** 静止轨道 HRIT 全盘图约 16 km 一格。 */
     public static final double HRIT_KM_PER_PIXEL = 16.0;
 
-    public static double latOf(double z) {
-        return ORIGIN_LAT + z * METRE_PER_BLOCK / METRE_PER_DEG;
+    public static synchronized void setOrigin(double lat, double lon) {
+        if (Double.isFinite(lat) && Double.isFinite(lon)) {
+            ORIGIN_LAT = Math.clamp(lat, -85.0, 85.0);
+            ORIGIN_LON = Math.IEEEremainder(lon, 360.0);
+        }
     }
 
-    public static double lonOf(double x) {
-        return ORIGIN_LON + x * METRE_PER_BLOCK / (METRE_PER_DEG * Math.cos(Math.toRadians(ORIGIN_LAT)));
-    }
+    public static double latOf(double z) { return ORIGIN_LAT - z * METRE_PER_BLOCK / METRE_PER_DEG; }
+    public static double lonOf(double x) { return ORIGIN_LON + x * METRE_PER_BLOCK / (METRE_PER_DEG * Math.cos(Math.toRadians(ORIGIN_LAT))); }
+    public static double zOf(double lat) { return (ORIGIN_LAT - lat) * METRE_PER_DEG / METRE_PER_BLOCK; }
+    public static double xOf(double lon) { return (lon - ORIGIN_LON) * METRE_PER_DEG * Math.cos(Math.toRadians(ORIGIN_LAT)) / METRE_PER_BLOCK; }
 
-    public static double zOf(double lat) {
-        return (lat - ORIGIN_LAT) * METRE_PER_DEG / METRE_PER_BLOCK;
-    }
-
-    public static double xOf(double lon) {
-        return (lon - ORIGIN_LON) * METRE_PER_DEG * Math.cos(Math.toRadians(ORIGIN_LAT)) / METRE_PER_BLOCK;
-    }
-
-    /** 从参考点按「北向、东向」米数偏移，返回 {lat, lon}。 */
+    /** Spherical great-circle destination given local north/east metre offsets. Returns {lat, lon} in degrees. */
     public static double[] offset(double lat, double lon, double north, double east) {
-        double nlat = lat + north / METRE_PER_DEG;
-        double nlon = lon + east / (METRE_PER_DEG * Math.cos(Math.toRadians(lat)));
-        if (nlon > 180) nlon -= 360;
-        if (nlon < -180) nlon += 360;
-        return new double[] {Math.clamp(nlat, -89.9, 89.9), nlon};
+        double d = Math.hypot(north, east) / EARTH_RADIUS_M;
+        if (d < 1e-12) return new double[] {lat, lon};
+        double brg = Math.atan2(east, north), a = Math.toRadians(lat);
+        double sinLat = Math.sin(a) * Math.cos(d) + Math.cos(a) * Math.sin(d) * Math.cos(brg);
+        double lat2 = Math.asin(Math.clamp(sinLat, -1, 1));
+        double lon2 = Math.toRadians(lon) + Math.atan2(Math.sin(brg) * Math.sin(d) * Math.cos(a), Math.cos(d) - Math.sin(a) * Math.sin(lat2));
+        double lonDeg = Math.toDegrees(lon2);
+        if (lonDeg > 180) lonDeg -= 360;
+        if (lonDeg < -180) lonDeg += 360;
+        return new double[] {Math.toDegrees(lat2), lonDeg};
+    }
+
+    /** Initial great-circle bearing in degrees clockwise from north (0..360). */
+    public static double bearing(double lat1, double lon1, double lat2, double lon2) {
+        double a = Math.toRadians(lat1), b = Math.toRadians(lat2), dl = Math.toRadians(lon2 - lon1);
+        double y = Math.sin(dl) * Math.cos(b), x = Math.cos(a) * Math.sin(b) - Math.sin(a) * Math.cos(b) * Math.cos(dl);
+        double deg = Math.toDegrees(Math.atan2(y, x));
+        return (deg % 360 + 360) % 360;
     }
 
     /** 太阳直射点，返回 {lat, lon}。用于昼夜分界和可见光通道。 */

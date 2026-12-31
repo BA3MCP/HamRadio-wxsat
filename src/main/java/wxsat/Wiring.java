@@ -32,7 +32,10 @@ import static wxsat.WxEntity.*;
 
 public final class Wiring {
     record Line(Medium medium){}
-    static final Map<String,Line> LINES=Map.of("coax",new Line(Medium.RF),"hardline_reel",new Line(Medium.RF),"power",new Line(Medium.DC),"usb_cable",new Line(Medium.USB),"lan_cable",new Line(Medium.LAN),"audio_cable",new Line(Medium.AUDIO),"ground_wire",new Line(Medium.EARTH));
+    static final Map<String,Line> LINES=Map.of("coax",new Line(Medium.RF),"coax_lowloss",new Line(Medium.RF),"hardline_reel",new Line(Medium.RF),"power",new Line(Medium.DC),"usb_cable",new Line(Medium.USB),"lan_cable",new Line(Medium.LAN),"audio_cable",new Line(Medium.AUDIO),"ground_wire",new Line(Medium.EARTH));
+    private static final Set<UUID> LOW_LOSS=new HashSet<>();
+    static void forget(UUID id){LOW_LOSS.remove(id);}
+    static boolean toggleLowLoss(ServerPlayer p){if(LOW_LOSS.remove(p.getUUID()))return false;LOW_LOSS.add(p.getUUID());return true;}
     record End(Ref ref,int port,Port type){}
     record Draft(ServerLevel level,End end,String line,ItemStack stack,long until){}
     record Choice(Ref ref,int port,long until){}
@@ -46,7 +49,15 @@ public final class Wiring {
         var l=p.level();var e=WxBlock.root(l,c.getClickedPos());var draft=DRAFTS.get(p.getUUID());
         if(e==null&&draft==null)return false;
         if(e!=null&&draft==null&&WxParent.hasDraft(p)){WxParent.cancel(p);if(k==2){WxBlock.msg(p,"请从附属设备的 DC 端开始，再右键 HamRadio 电池；原线轴选择已清除。");return true;}}
-        click(p,c,k==1?"coax":"power");return true;
+        click(p,c,k==1?(LOW_LOSS.contains(p.getUUID())?"coax_lowloss":"coax"):"power");return true;
+    }
+    /** Air-click handler on parent cable reel: cancels active draft, otherwise sneak-click toggles low-loss coax grade. */
+    public static void reelAirUse(ServerPlayer p){
+        if(DRAFTS.remove(p.getUUID())!=null){PORTS.remove(p.getUUID());WxBlock.msg(p,"已取消当前牵线选择。");return;}
+        if(WxParent.reelType(p.getMainHandItem())==1||WxParent.reelType(p.getOffhandItem())==1){
+            boolean on=toggleLowLoss(p);
+            WxBlock.msg(p,on?"低损同轴模式：开（下次用同轴线轴布 N 口低损线，损耗显著更低；再次潜行右键空气切回普通软同轴）":"低损同轴模式：关（已切回普通软同轴跳线）");
+        }
     }
     public static boolean cancelReel(ServerPlayer p){return DRAFTS.remove(p.getUUID())!=null;}
     static InteractionResult item(UseOnContext c,String line){if(c.getPlayer() instanceof ServerPlayer p)click(p,c,line);return InteractionResult.SUCCESS;}
@@ -78,6 +89,7 @@ public final class Wiring {
         if(a.role()!=Role.BOTH&&b.role()!=Role.BOTH&&a.role()==b.role()&&a.medium()!=Medium.RF)return false;
         if(a.medium()!=Medium.RF)return true;
         if("hardline_reel".equals(line))return a.plug().equals("N")&&b.plug().equals("N");
+        if("coax_lowloss".equals(line))return a.plug().equals("N")&&b.plug().equals("N");
         // Soft jumpers use identical ends; an SMA, BNC or N adapter changes the exposed type.
         return a.plug().equals(b.plug());
     }
@@ -123,7 +135,7 @@ public final class Wiring {
         long cost=spec.medium==Medium.DC?WxParent.metres(first.ref.pos(),selected.ref.pos()):len;
         ItemStack stack=ctx.getItemInHand();BigInteger remain=BigInteger.ZERO;
         if(fail.isEmpty()&&!p.hasInfiniteMaterials()){
-            if(line.equals("power")||line.equals("coax")){remain=WxParent.length(stack).subtract(BigInteger.valueOf(cost));if(remain.signum()<0)fail="线轴余量不足，需要 "+cost+" 米";}
+            if(line.equals("power")||line.equals("coax")||line.equals("coax_lowloss")){remain=WxParent.length(stack).subtract(BigInteger.valueOf(cost));if(remain.signum()<0)fail="线轴余量不足，需要 "+cost+" 米";}
             else if(line.equals("hardline_reel")&&hardline(stack)<len)fail="馈管余量不足，需要 "+len+" 格";
         }
         if(!fail.isEmpty()){WxBlock.msg(p,fail+"；未扣料。");return;}
@@ -131,7 +143,7 @@ public final class Wiring {
         if(a!=null){a.u().links.put(first.port,new Link(selected.ref,selected.port,line,len,adapt));a.e().sync();}
         if(b!=null){b.u().links.put(selected.port,new Link(first.ref,first.port,line,len,adapt));b.e().sync();}
         if(!p.hasInfiniteMaterials()){
-            if(line.equals("power")||line.equals("coax")){if(remain.signum()==0)stack.shrink(1);else WxParent.length(stack,remain);}
+            if(line.equals("power")||line.equals("coax")||line.equals("coax_lowloss")){if(remain.signum()==0)stack.shrink(1);else WxParent.length(stack,remain);}
             else if(line.equals("hardline_reel")){int left=hardline(stack)-len;if(left==0)stack.shrink(1);else CustomData.update(DataComponents.CUSTOM_DATA,stack,t->t.putInt("wxsat_metres",left));}
             else stack.shrink(1);
         }
@@ -171,7 +183,10 @@ public final class Wiring {
             });
         }if(any)e.sync();
     }
-    static double loss(Link x,double mhz){return x.length()*(x.line().equals("hardline_reel")?(mhz<250?.02:.08):(mhz<250?.35:1.4))+.2*x.adapt();}
+    static double loss(Link x,double mhz){
+        double perM=x.line().equals("hardline_reel")?(mhz<250?.02:.08):x.line().equals("coax_lowloss")?(mhz<250?.075:.24):(mhz<250?.20:.85);
+        return x.length()*perM+x.adapt()*(mhz<300?.08:.18);
+    }
     /** 数字链路超出规范长度的等效代价：USB 的 IQ 抖动按噪声计，网线只有很轻的码率代价。 */
     static double digital(Link x){
         if(x.line().equals("usb_cable"))return Math.max(0,x.length()-5)*.35;

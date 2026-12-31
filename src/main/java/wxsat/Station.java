@@ -79,10 +79,10 @@ public final class Station {
     }
     private static String power(ServerLevel l,At a){if(a.u().failed)return "设备损坏：潜行持铁锭右键修复";if(a.u().id.equals("inline_lna"))return "由下游同轴偏置供电";if(a.u().id.equals("sdr_dongle"))return "由 USB 供电";var p=new Wiring.Budget();return p.add(l,a,a.u().model().watts())?null:p.problem;}
     private static void list(ServerPlayer p,boolean opening){
-        long t=Orbits.now();Orbits.site(p.getX(),p.getZ(),p.getY());var point=Orbits.site();var rows=new ArrayList<Map<String,Object>>();
+        long t=Orbits.now();var point=Orbits.observerAt(BlockPos.containing(p.position()));var rows=new ArrayList<Map<String,Object>>();
         for(var sat:Orbits.CATALOG){
             var out=new LinkedHashMap<String,Object>();out.put("id",sat.id());out.put("name",sat.name());out.put("hz",sat.hz());out.put("mode",sat.mode());out.put("demo",sat.demo());out.put("geo",sat.geo());
-            var look=Orbits.look(sat,t);out.put("look",look);out.put("pass",sat.geo()||sat.demo()?null:Orbits.pass(sat,t));rows.add(out);
+            var look=Orbits.look(sat,t,true,point);out.put("look",look);out.put("pass",sat.geo()||sat.demo()?null:Orbits.pass(sat,t,point));out.put("onAir",Orbits.transmitterOnAir(sat,t));rows.add(out);
         }
         Protocol.state(p,opening?"catalog_open":"catalog",Map.of("utc",t,"lat",point.lat(),"lon",point.lon(),"sample",false,"online",Orbits.online(),"sats",rows));
     }
@@ -102,7 +102,7 @@ public final class Station {
                 case "unplug"->{int port=Integer.parseInt(c.arg());if(port>=0&&port<u.model().ports().size()&&u.links.containsKey(port)){Wiring.unlink(l,a,port);WxBlock.msg(p,"已断开，不退线材。");}}
                 case "adapter_out"->{int port=Integer.parseInt(c.arg());if(!u.links.containsKey(port)){String item=u.adapters.remove(port);if(item!=null)p.getInventory().placeItemBackInInventory(new net.minecraft.world.item.ItemStack(WxMod.ITEMS.get(item)));}}
                 case "toggle"->{if(!u.id.equals("station_pc"))u.enabled=!u.enabled;}
-                case "setting"->{if(!u.id.equals("station_pc"))u.setting=(u.setting+1)%switch(u.id){case "coax_switch","inline_bpf"->2;case "mast_box"->3;default->4;};}
+                case "setting"->{if(!u.id.equals("station_pc"))u.setting=(u.setting+1)%switch(u.id){case "coax_switch"->2;case "mast_box"->3;default->4;};}
                 case "volume"->{if(u.id.equals("speaker"))u.volume=Math.clamp(Integer.parseInt(c.arg()),0,100);}
                 case "squelch"->{if(u.id.equals("speaker")||u.id.equals("station_pc"))u.squelch=Math.clamp(Integer.parseInt(c.arg()),-15,35);}
                 case "aim"->{if(u.model().antenna()||u.id.equals("rotator")){
@@ -143,15 +143,19 @@ public final class Station {
             case "view"->view(p,c.arg());
         }
     }
+    private static Images.Scan newScan(BlockPos pos,Orbits.Sat sat,long now){
+        double rowSec=sat.geo()?WxConfig.geoScanSeconds/(double)Images.ROWS:WxConfig.rowSeconds();
+        return new Images.Scan(pos,now,sat.mode(),rowSec,sat.geo(),Orbits.orbitOf(sat.id()),sat.threshold(),Geo.latOf(pos.getZ()),Geo.lonOf(pos.getX()));
+    }
     private static void startJob(ServerPlayer p,At a,boolean later){
         var only=jobs(p.getUUID());var u=a.u();var l=p.level();var sat=Orbits.sat(index(u));long now=Orbits.now();
         if(only.containsKey(a.ref())||only.size()>=3||JOBS.values().stream().mapToInt(Map::size).sum()>=16){u.status="预约或录制槽已满";return;}
-        String power=power(l,a);if(power!=null){u.status=power;return;}var tune=tune(u);
-        if(later){var pass=Orbits.pass(sat,now);if(sat.geo()||sat.demo()||pass==null){u.status="无可用极轨过境预约";return;}
+        String power=power(l,a);if(power!=null){u.status=power;return;}var tune=tune(u);var obs=Orbits.observerAt(a.e().getBlockPos());
+        if(later){var pass=Orbits.pass(sat,now,obs);if(sat.geo()||sat.demo()||pass==null){u.status="无可用极轨过境预约";return;}
             only.put(a.ref(),new Job(p,a,sat.id(),tune,pass.rise(),pass.set(),Phase.SCHEDULED));u.status="已预约 "+Orbits.utc(pass.rise());saveReservations(l.getServer());return;}
-        var lk=Reception.evaluate(l,a,sat,Orbits.look(sat,now,true),tune);if(!lk.ok()){u.status=lk.reason();return;}
-        var pass=Orbits.pass(sat,now);long end=pass!=null&&pass.rise()<=now?pass.set():now+90;
-        var job=new Job(p,a,sat.id(),tune,now,end,Phase.RECORDING);job.scan=new Images.Scan(a.e().getBlockPos(),now);var az=Orbits.look(sat,now,true);if(az!=null)job.scan.bearing=az.az();only.put(a.ref(),job);u.status="录制中";
+        var lk=Reception.evaluate(l,a,sat,Orbits.look(sat,now,true,obs),tune);if(!lk.ok()){u.status=lk.reason();return;}
+        var pass=Orbits.pass(sat,now,obs);long end=pass!=null&&pass.rise()<=now?Math.max(now+75,pass.set()):now+(sat.geo()?WxConfig.geoScanSeconds+30:90);
+        var job=new Job(p,a,sat.id(),tune,now,end,Phase.RECORDING);job.scan=newScan(a.e().getBlockPos(),sat,now);only.put(a.ref(),job);u.status="录制中";
     }
     private static void finish(ServerPlayer p,Job job,boolean partial){
         var scan=job.scan;var a=WxEntity.at(job.level,job.station);
@@ -167,21 +171,26 @@ public final class Station {
             var player=server.getPlayerList().getPlayer(owned.getKey());
             for(var j:List.copyOf(owned.getValue().values())){
                 if(j.phase==Phase.SCHEDULED&&now<j.rise)continue;
-                var a=WxEntity.at(j.level,j.station);
+                var a=WxEntity.at(j.level,j.station);var obs=Orbits.observerAt(j.station.pos());
                 if(now>=j.set||a==null&&j.phase!=Phase.SCHEDULED){owned.getValue().remove(j.station);queueChanged|=j.phase==Phase.SCHEDULED;if(j.scan!=null)finish(player,j,true);continue;}
                 if(a==null)continue;
+                var sat=Orbits.sat(j.sat);if(sat==null){owned.getValue().remove(j.station);if(j.scan!=null)finish(player,j,true);continue;}
                 if(tick%5==0||!j.checked){
-                    var sat=Orbits.sat(j.sat);var lk=Reception.evaluate(j.level,a,sat,Orbits.look(sat,now,true),j.tune);
+                    var lk=Reception.evaluate(j.level,a,sat,Orbits.look(sat,now,true,obs),j.tune);
                     if(!lk.ok()||lk.budget()==null||!lk.budget().commit(j.level)){
                         // A scheduled pass may need a few seconds to clear the local horizon or acquire the carrier.
                         if(j.phase==Phase.SCHEDULED&&now<j.rise+60)continue;
-                        String why=lk.ok()?"电池电量已耗尽":lk.reason();owned.getValue().remove(j.station);queueChanged|=j.phase==Phase.SCHEDULED;RECENT.remove(j.owner);a.u().status="已中止："+why;a.e().setChanged();if(player!=null)WxBlock.msg(player,a.u().status);continue;
+                        String why=lk.ok()?"电池电量已耗尽":lk.reason();
+                        owned.getValue().remove(j.station);queueChanged|=j.phase==Phase.SCHEDULED;
+                        if(j.scan!=null&&j.scan.row>=4){finish(player,j,true);a.u().status="已中止（"+why+"）：保留 "+j.scan.row+" 行，可点解码";}
+                        else{RECENT.remove(j.owner);a.u().status="已中止："+why;}
+                        a.e().setChanged();if(player!=null)WxBlock.msg(player,a.u().status);continue;
                     }
                     j.checked=true;j.label=lk.reason();j.snr=lk.snr();
-                    if(j.phase==Phase.SCHEDULED){queueChanged=true;j.phase=Phase.RECORDING;j.scan=new Images.Scan(a.e().getBlockPos(),now);a.u().status="预约已开始录制";}
+                    if(j.phase==Phase.SCHEDULED){queueChanged=true;j.phase=Phase.RECORDING;j.scan=newScan(a.e().getBlockPos(),sat,now);a.u().status="预约已开始录制";}
                 }
                 if(j.scan!=null&&System.nanoTime()<deadline){
-                    j.scan.step(j.level,Orbits.sat(j.sat),j.snr,Math.min(250_000,Math.max(0,deadline-System.nanoTime())));
+                    j.scan.advance(j.level,rowT->Reception.evaluate(j.level,a,sat,Orbits.look(sat,rowT,true,obs),j.tune).snr(),Math.min(1_500_000L,Math.max(0,deadline-System.nanoTime())));
                     if(j.scan.full()){owned.getValue().remove(j.station);finish(player,j,false);}
                 }
             }if(owned.getValue().isEmpty())JOBS.remove(owned.getKey());
@@ -205,7 +214,7 @@ public final class Station {
         int served=0;for(var en:LISTEN.entrySet()){
             if(served>=8||!en.getValue().enabled)continue;var p=server.getPlayerList().getPlayer(en.getKey());if(p==null)continue;var a=current(p,SESSIONS.get(en.getKey()));if(a==null||!a.u().id.equals("station_pc"))continue;
             var job=jobs(en.getKey()).get(a.ref());var sat=Orbits.sat(job==null?index(a.u()):job.sat);var settings=job==null?tune(a.u()):job.tune;
-            var lk=Reception.evaluate(p.level(),a,sat,Orbits.look(sat,now,true),settings);
+            var lk=Reception.evaluate(p.level(),a,sat,Orbits.look(sat,now,true,Orbits.observerAt(a.e().getBlockPos())),settings);
             boolean phones=p.getMainHandItem().is(WxMod.ITEMS.get("headphones"))||p.getOffhandItem().is(WxMod.ITEMS.get("headphones"));
             var speaker=Wiring.peer(p.level(),a,4);var listen=en.getValue();
             boolean out=listen.speaker&&speaker!=null&&speaker.u().id.equals("speaker")&&speaker.u().enabled&&!speaker.u().failed&&Signal.audible(lk.budget()!=null,lk.snr(),speaker.u().squelch);
@@ -226,13 +235,17 @@ public final class Station {
         var data=new LinkedHashMap<String,Object>();data.put("id",u.id);data.put("title",u.model().zh());data.put("status",u.status);data.put("az",u.az);data.put("el",u.el);data.put("target",u.target);data.put("power",Optional.ofNullable(power(p.level(),a)).orElse("正常"));data.put("enabled",u.enabled);data.put("ports",ports);data.put("setting",u.setting);data.put("volume",u.volume);data.put("squelch",u.squelch);data.put("feed",u.feed);data.put("fault",u.failed);
         if(u.model().antenna()){
             var mount=Reception.rotator(p.level(),a.e());double az=mount==null?u.az:mount.u().az,el=mount==null?u.el:mount.u().el;data.put("az",az);data.put("el",el);
-            data.put("antenna",String.format(Locale.ROOT,"%.0f–%.0f MHz · %s · %.1f dBi · SWR 1.3（模型） · %s",u.model().lowMHz(),u.model().highMHz(),u.model().polar(),u.model().gain(),Reception.clear(p.level(),a.e(),az,Math.max(4,el))?"净空通过":"遮挡或前方未加载"));
+            long tuneHz=u.hz>0?u.hz:(long)((u.model().lowMHz()+u.model().highMHz())*500_000L);
+            double swr=Reception.estimatedSwr(u.model(),tuneHz);
+            data.put("antenna",String.format(Locale.ROOT,"%.0f–%.0f MHz · %s · %.1f dBi · 估算 SWR %.2f · %s",u.model().lowMHz(),u.model().highMHz(),u.model().polar(),u.model().gain(),swr,Reception.clear(p.level(),a.e(),az,Math.max(4,el))?"净空通过":"遮挡或前方未加载"));
         }
         if(u.id.equals("station_pc")){
-            var j=jobs(p.getUUID()).get(a.ref());var sat=Orbits.sat(j==null?index(u):j.sat);var settings=j==null?tune(u):j.tune;long now=Orbits.now();var lk=Reception.evaluate(p.level(),a,sat,Orbits.look(sat,now,true),settings);
+            var j=jobs(p.getUUID()).get(a.ref());var sat=Orbits.sat(j==null?index(u):j.sat);var settings=j==null?tune(u):j.tune;long now=Orbits.now();var lk=Reception.evaluate(p.level(),a,sat,Orbits.look(sat,now,true,Orbits.observerAt(a.e().getBlockPos())),settings);
             data.put("sat",sat.name());data.put("satId",sat.id());data.put("mode",sat.mode());data.put("hz",settings.hz());data.put("rate",settings.rate());data.put("gain",settings.gain());data.put("polar",settings.polar());data.put("sdr",settings.sdr());
             data.put("snr",lk.snr());data.put("doppler",lk.doppler());data.put("nf",lk.noise());data.put("reason",lk.ok()?"可接收（游戏模拟）":lk.reason());data.put("chain",lk.lines().stream().limit(30).toList());
             data.put("job",j==null?"":j.phase==Phase.SCHEDULED?"预约 "+Orbits.utc(j.rise):"录制中 "+j.scan.row+"/"+Images.ROWS+" 行 · 丢行 "+j.scan.bad);
+            data.put("scanStage",j!=null&&j.scan!=null?j.scan.lastStage:Orbits.scheduleNote(sat,now));
+            data.put("lineSeconds",sat.geo()?WxConfig.geoScanSeconds/(double)Images.ROWS:WxConfig.rowSeconds());
             data.put("listen",LISTEN.getOrDefault(p.getUUID(),new Listen(false,false)));data.put("pending",RECENT.containsKey(p.getUUID())&&RECENT.get(p.getUUID()).ref.equals(a.ref()));
             data.put("spectrum",Base64.getEncoder().encodeToString(Signal.sample(sat.mode(),now*113+p.level().getGameTime(),lk.snr(),lk.error(),settings.rate(),settings.gain(),j==null||j.scan==null?37:j.scan.sample).spectrum()));
         }Protocol.state(p,op,data);
@@ -257,19 +270,33 @@ public final class Station {
     static void move(ServerLevel l,WxEntity e){
         var u=e.units[MAIN];if(u==null)return;long t=l.getGameTime();
         if(u.id.equals("rotator")&&u.target!=0){
-            var sat=Orbits.sat(u.target);var look=sat==null?null:Orbits.look(sat,Orbits.now());var above=e.getBlockPos().above();
+            var sat=Orbits.sat(u.target);var look=sat==null?null:Orbits.look(sat,Orbits.now(),true,Orbits.observerAt(e.getBlockPos()));var above=e.getBlockPos().above();
             WxEntity ant=l.hasChunkAt(above)&&l.getBlockEntity(above) instanceof WxEntity a&&a.units[MAIN]!=null&&a.units[MAIN].model().antenna()?a:null;
             String fail=look==null?"轨道无效，停止跟踪":look.el()<=0?"已落地平线，停止跟踪":ant==null?"上方未装天线":u.failed||!u.enabled?"云台关闭或损坏":null;
             if(fail==null&&(sat.hz()/1e6<ant.units[MAIN].model().lowMHz()||sat.hz()/1e6>ant.units[MAIN].model().highMHz()))fail="跟踪目标与天线频段不匹配";
-            if(fail==null&&!Reception.clear(l,ant,look.az(),look.el()))fail="受遮挡，停止跟踪";
-            double az=u.az,el=u.el;
-            if(fail==null){
-                double delta=Math.IEEEremainder(look.az()-az,360),pan=Math.clamp(delta,-5,5),tilt=Math.clamp(look.el()-el,-3,3);
-                az=normalize(az+pan);el+=tilt;
-                if(!Reception.rotationClear(l,ant,az,el)||!Reception.rotationClear(l,ant,normalize(u.az+pan*.5),u.el+tilt*.5))fail="转动受阻，停止跟踪";
-                else {var budget=new Wiring.Budget();if(!budget.add(l,new At(e,MAIN,u),az==u.az&&el==u.el?20:60)||!budget.commit(l))fail="无供电，停止跟踪";}
+            double az=u.az,el=u.el;boolean holding=fail==null&&look.el()<WxConfig.rotatorMinEl;
+            if(fail==null&&!holding&&!Reception.clear(l,ant,look.az(),Math.max(look.el(),1)))fail="受遮挡，停止跟踪";
+            if(holding){
+                var budget=new Wiring.Budget();if(!budget.add(l,new At(e,MAIN,u),20)||!budget.commit(l))fail="无供电，停止跟踪";
+            }else if(fail==null){
+                // move() runs every 5 ticks (0.25 s); slew rate limited by mechanical axis speed.
+                double step=WxConfig.rotatorSpeedDegS*0.25;
+                double delta=Math.IEEEremainder(look.az()-az,360),pan=Math.clamp(delta,-step,step),tilt=Math.clamp(look.el()-el,-step,step);
+                double nAz=normalize(az+pan),nEl=Math.clamp(el+tilt,0,90);
+                if(!Reception.rotationClear(l,ant,nAz,nEl)||!Reception.rotationClear(l,ant,normalize(az+pan*.5),Math.clamp(el+tilt*.5,0,90)))fail="转动受阻，停止跟踪";
+                else {
+                    var budget=new Wiring.Budget();if(!budget.add(l,new At(e,MAIN,u),Math.abs(pan)<1e-4&&Math.abs(tilt)<1e-4?20:60)||!budget.commit(l))fail="无供电，停止跟踪";
+                    else{
+                        az=nAz;el=nEl;
+                        if(WxConfig.windJitter&&(l.isRaining()||l.isThundering())){
+                            double amp=l.isThundering()?1.1:0.45,sec=t*0.05;
+                            az=normalize(az+amp*Math.sin(sec*1.9));el=Math.clamp(el+amp*0.5*Math.sin(sec*2.7+1.1),0,90);
+                        }
+                    }
+                }
             }
             if(fail!=null){u.status=fail;u.target=0;e.sync();}
+            else if(holding){u.status="低于最低跟踪仰角 "+WxConfig.rotatorMinEl+"°，悬停等待（目标 "+sat.name()+"）";e.sync();}
             else{u.status="跟踪 "+sat.name();u.az=az;u.el=el;ant.units[MAIN].az=az;ant.units[MAIN].el=el;ant.sync();e.sync();}
         }
         if(l.isThundering()&&t%100==0&&u.id.equals("mast_box")&&!u.failed&&l.canSeeSky(e.getBlockPos().above())){

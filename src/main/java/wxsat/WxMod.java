@@ -63,7 +63,7 @@ public final class WxMod implements ModInitializer {
         ServerLifecycleEvents.SERVER_STOPPING.register(Station::stop);
         ServerTickEvents.END_SERVER_TICK.register(Station::tick);
         ServerTickEvents.END_SERVER_TICK.register(Export::tick);
-        ServerPlayConnectionEvents.DISCONNECT.register((handler,server)->{Wiring.cancel(handler.player);Station.close(handler.player);});
+        ServerPlayConnectionEvents.DISCONNECT.register((handler,server)->{Wiring.cancel(handler.player);Wiring.forget(handler.player.getUUID());Station.close(handler.player);});
     }
     static void tip(Catalog.Model m,ItemStack stack,Consumer<Component> out){
         if(!m.ports().isEmpty())out.accept(Component.literal(String.join(" · ",m.ports().stream().map(p->p.label()+" ["+p.plug()+"]").toList())));

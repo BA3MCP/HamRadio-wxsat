@@ -33,5 +33,5 @@ public abstract class ReelMixin {
         if(c.getPlayer() instanceof ServerPlayer p&&Wiring.intercept(p,c))cb.setReturnValue(InteractionResult.SUCCESS);
     }
     @Inject(method="use",at=@At("HEAD"))
-    private void wxsat$cancel(Level l,Player p,InteractionHand h,CallbackInfoReturnable<InteractionResult> cb){if(p.isShiftKeyDown()&&p instanceof ServerPlayer sp)Wiring.cancelReel(sp);}
+    private void wxsat$cancel(Level l,Player p,InteractionHand h,CallbackInfoReturnable<InteractionResult> cb){if(p.isShiftKeyDown()&&p instanceof ServerPlayer sp)Wiring.reelAirUse(sp);}
 }

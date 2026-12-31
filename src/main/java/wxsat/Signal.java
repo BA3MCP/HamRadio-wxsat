@@ -17,9 +17,21 @@ package wxsat;
 
 import java.util.*;
 
-/** A bounded game-only baseband and a game-only scan-line frame; intentionally not an SDR protocol decoder. */
+/** Game-only audio waveform generator, real-windowed FFT spectrum, and gallery colour palette. */
 final class Signal {
     static final int SIZE=80, BINS=64, PCM=960;
+    static final int RATE=48_000;
+    private static final int FFT_N=1024;
+    private static final int[] REV=new int[FFT_N];
+    private static final double[] WCOS=new double[FFT_N/2], WSIN=new double[FFT_N/2], WINDOW=new double[FFT_N];
+    static {
+        for(int n=0;n<FFT_N;n++){
+            REV[n]=Integer.reverse(n)>>>(32-Integer.numberOfTrailingZeros(FFT_N));
+            WINDOW[n]=.5-.5*Math.cos(2*Math.PI*n/(FFT_N-1));
+        }
+        for(int n=0;n<FFT_N/2;n++){WCOS[n]=Math.cos(-2*Math.PI*n/FFT_N);WSIN[n]=Math.sin(-2*Math.PI*n/FFT_N);}
+    }
+
     static final byte MISSING=(byte)255;
     record Frame(int row,byte[] visible,byte[] infrared,byte[] color,int check){}
     record Result(byte[] spectrum,byte[] pcm){}
@@ -31,24 +43,87 @@ final class Signal {
         var random=new SplittableRandom(seed);if(random.nextDouble()>=error)return f;
         byte[] altered=f.visible.clone();altered[random.nextInt(SIZE)]^=8;return new Frame(f.row,altered,f.infrared,f.color,f.check);
     }
+
+    /**
+     * Generates 20 ms of demodulated audio plus its real FFT magnitude spectrum.
+     * APT is a 2.4 kHz AM subcarrier modulated by video level (15% black to 100% white); LRPT and HRIT
+     * are filtered digital hiss with a residual carrier beat near the offset frequency.
+     */
     static Result sample(String mode,long seed,double snr,double carrierOffset,int sampleRate,int gain,int data){
-        var random=new SplittableRandom(seed);double strength=Math.clamp(Math.pow(10,snr/30)*.18,0,.84),phase0=(seed%17)*.14;
-        byte[] pcm=new byte[PCM], spectrum=new byte[BINS];double[] r=new double[BINS],im=new double[BINS];
-        double shift=Math.clamp(carrierOffset/Math.max(1,sampleRate),-.48,.48);boolean apt=mode.equals("APT"),hrit=mode.equals("HRIT");
-        for(int i=0;i<PCM;i++){
-            double time=i/48000.;int symbol=(data>>(i/(apt?120:hrit?5:11)&7))&1;
-            double carrier=2*Math.PI*((apt?2400:hrit?4180:3250)*time+shift*i)+phase0;
-            double modulation=apt?(symbol==0?.48:1):1;double phase=apt?0:(symbol==0?0:Math.PI);
-            double audio=Math.sin(carrier+phase)*strength*modulation+(random.nextDouble()*2-1)*Math.max(.04,.48-strength*.38);
-            pcm[i]=(byte)Math.round(Math.clamp(audio*(.6+gain/50.),-1,1)*105);
-            if(i<BINS){double theta=2*Math.PI*shift*i+phase0+phase;double window=.5-.5*Math.cos(2*Math.PI*i/(BINS-1));r[i]=(Math.cos(theta)*strength*modulation+(random.nextDouble()*2-1)*.23)*window;im[i]=(Math.sin(theta)*strength*modulation+(random.nextDouble()*2-1)*.23)*window;}
+        var rnd=new SplittableRandom(seed);
+        double[] wave=new double[FFT_N];
+        byte[] pcm=new byte[PCM];
+        boolean apt="APT".equals(mode),hrit="HRIT".equals(mode);
+        double strength=Math.clamp(Math.pow(10,snr/28.0)*.22,.03,1.0);
+        double noiseSigma=Math.max(.025,1.0/Math.pow(10,Math.max(-20,snr)/20.0))*strength*1.6;
+        // Detuning shifts demodulated audio frequencies (subcarrier beat), shown as moving spectral peak.
+        double tuneShift=Math.clamp(carrierOffset/Math.max(48_000.0,sampleRate)*24000.0,-1400,1400);
+        double subHz=apt?2400+tuneShift*.65:0, beatHz=apt?0:(hrit?4180:3250)+tuneShift*.5;
+        double phase=0,symbolPhase=0,lp1=0,lp2=0;
+        double audioGain=Math.clamp(.55+gain/80.0,.5,1.6);
+        for(int i=0;i<Math.max(PCM,FFT_N);i++){
+            double out;
+            if(apt){
+                // ~26 samples per APT pixel (909 pixels / 0.5 s at 48 kHz).
+                int px=(i/26+Math.abs((int)(seed&63)))%SIZE;
+                double level=.15+.85*((data*(px+3)>>((px&3)*4))&31)/31.0;
+                // Sync bursts every ~26.4 px (sync header 2.4 kHz carrier AM 100%, 1040 Hz envelope character approximated by brief loud sync pulse).
+                boolean sync=(i/26)%181<3;
+                if(sync)level=1.0;
+                double sub=Math.sin(2*Math.PI*subHz*i/RATE)*strength*level;
+                out=sub+rnd.nextGaussian()*noiseSigma;
+            }else{
+                // QPSK / BPSK noise band: band-limited Gaussian noise plus faint residual carrier beat.
+                double g=rnd.nextGaussian();
+                lp1+=.32*(g-lp1);lp2+=.08*(g-lp2);
+                double band=lp1-lp2; // band-passed noise
+                int symBits=(data>>(i/(hrit?3:9)&7))&15;
+                double modPhase=(symBits&1)!=0?0:Math.PI;
+                symbolPhase+=.021;
+                double carrier=.10*strength*Math.sin(2*Math.PI*beatHz*i/RATE+symbolPhase*.0+modPhase*symbolPhase*.05);
+                out=band*(.45+.55*strength)*2.2+carrier+rnd.nextGaussian()*noiseSigma*.35;
+            }
+            if(i<FFT_N)wave[i]=out;
+            if(i<PCM){
+                int v=(int)Math.round(Math.clamp(out*audioGain*1.5,-1,1)*96);
+                pcm[i]=(byte)Math.max(-120,Math.min(120,v));
+            }
         }
-        for(int k=0;k<BINS;k++){
-            double re=0,ii=0;int bin=k-BINS/2;
-            for(int i=0;i<BINS;i++){double t=-2*Math.PI*bin*i/BINS,c=Math.cos(t),s=Math.sin(t);re+=r[i]*c-im[i]*s;ii+=r[i]*s+im[i]*c;}
-            spectrum[k]=(byte)Math.round(Math.clamp((20*Math.log10(1e-6+Math.hypot(re,ii)/(BINS/2.0))+55)/55,0,1)*100);
-        }return new Result(spectrum,pcm);
+        byte[] spectrum=fftSpectrum(wave);
+        return new Result(spectrum,pcm);
     }
+
+    /** Hann-windowed radix-2 FFT aggregated into 64 bins spanning 0..12 kHz. */
+    private static byte[] fftSpectrum(double[] wave){
+        double[] re=new double[FFT_N],im=new double[FFT_N];
+        for(int n=0;n<FFT_N;n++){re[REV[n]]=wave[n]*WINDOW[n];}
+        for(int len=2;len<=FFT_N;len<<=1){
+            int half=len>>1, step=FFT_N/len;
+            for(int i=0;i<FFT_N;i+=len){
+                for(int j=0,k=0;j<half;j++,k+=step){
+                    double wr=WCOS[k],wi=WSIN[k];
+                    double xr=re[i+j+half],xi=im[i+j+half];
+                    double vr=xr*wr-xi*wi,vi=xr*wi+xi*wr;
+                    re[i+j+half]=re[i+j]-vr;im[i+j+half]=im[i+j]-vi;
+                    re[i+j]+=vr;im[i+j]+=vi;
+                }
+            }
+        }
+        double[] mag=new double[BINS];
+        double max=1e-6;
+        for(int b=0;b<BINS;b++){
+            // BINS groups cover FFT bins 0..255 (0 to 12 kHz at 46.875 Hz per bin), 4 bins per group.
+            double sum=0;for(int k=b*4;k<b*4+4;k++)sum+=Math.hypot(re[k],im[k]);
+            mag[b]=sum/4.0;if(mag[b]>max)max=mag[b];
+        }
+        byte[] out=new byte[BINS];
+        for(int b=0;b<BINS;b++){
+            double db=20*Math.log10(Math.max(1e-4,mag[b]/max));
+            out[b]=(byte)Math.round(Math.clamp((db+42)/42.0,0,1)*100);
+        }
+        return out;
+    }
+
     static boolean audible(boolean hasSound,double snr,int squelch){return hasSound&&snr>=squelch;}
     static int pixel(int mode,int v,int temp,int land,boolean missingLine){
         if(missingLine)return 0x792248;if(v==255||temp==255)return 0x602B82;if(v==0&&mode!=2)return 0x1A1A1A;

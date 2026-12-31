@@ -133,6 +133,53 @@ public final class Apt {
         return peak > LOCK * amp && peak > 0.35 * rms;
     }
 
+    public record Searched(Line line, int shift) {}
+
+    /**
+     * APT sync acquisition with a +-16 sample search window: weak or slightly mistuned carriers lock with an
+     * offset, which produces the classic slanted/shifted APT picture instead of only clean or dropped lines.
+     */
+    public static Searched demodulateSearched(float[] s, double amp) {
+        if (s == null || s.length != LINE) return new Searched(null, 0);
+        double rms = 0;
+        for (float v : s) rms += (double) v * v;
+        rms = Math.sqrt(rms / LINE);
+        if (rms <= 0) return new Searched(null, 0);
+        int bestShift = Integer.MIN_VALUE;
+        double bestScore = 0;
+        for (int sh = -16; sh <= 16; sh++) {
+            if (sh + SYNC < 0 || SYNC + VIDEO + sh + SYNC > LINE) continue;
+            double re = 0, im = 0;
+            for (int n = 0; n < SYNC; n++) { int ia = ((sh + n) % LINE + LINE) % LINE; double ph = 2 * Math.PI * n / 4.0; re += s[ia] * Math.cos(ph); im += s[ia] * Math.sin(ph); }
+            double peakA = Math.hypot(re, im) / SYNC;
+            if (peakA <= LOCK * amp || peakA <= 0.35 * rms) continue;
+            int bAt = SYNC + VIDEO + sh;
+            re = 0; im = 0;
+            for (int n = 0; n < SYNC; n++) { double ph = 2 * Math.PI * n / 4.0; re += s[bAt + n] * Math.cos(ph); im += s[bAt + n] * Math.sin(ph); }
+            double peakB = Math.hypot(re, im) / SYNC;
+            if (peakB <= LOCK * amp * 0.9 || peakB <= 0.3 * rms) continue;
+            double score = peakA + peakB * 0.8 - Math.abs(sh) * amp * 0.0015;
+            if (score > bestScore) { bestScore = score; bestShift = sh; }
+        }
+        if (bestShift == Integer.MIN_VALUE) return new Searched(null, 0);
+        float[] sm = new float[LINE];
+        for (int n = 0; n < LINE; n++) sm[n] = (s[(n + LINE - 1) % LINE] + 2 * s[n] + s[(n + 1) % LINE]) * 0.25f;
+        byte[] a = new byte[VIDEO], b = new byte[VIDEO], t = new byte[TELE];
+        double lo = amp * BLACK, span = amp * (WHITE - BLACK);
+        for (int c = 0; c < VIDEO; c++) {
+            int ia = ((SYNC + bestShift + c) % LINE + LINE) % LINE;
+            int ib = ((SYNC * 2 + VIDEO + bestShift + c) % LINE + LINE) % LINE;
+            a[c] = (byte) Math.clamp(Math.round((Math.abs(sm[ia]) - lo) / span * 255), 0, 255);
+            b[c] = (byte) Math.clamp(Math.round((Math.abs(sm[ib]) - lo) / span * 255), 0, 255);
+        }
+        for (int c = 0; c < TELE; c++) {
+            int idx = (SYNC * 2 + VIDEO * 2 + bestShift + c) % LINE;
+            if (idx < 0) idx += LINE;
+            t[c] = (byte) Math.clamp(Math.round((Math.abs(s[idx]) / amp - BLACK) / (WHITE - BLACK) * 255), 0, 255);
+        }
+        return new Searched(new Line(a, b, t), bestShift);
+    }
+
     private static byte[] slice(float[] s, int at, double amp) {
         byte[] out = new byte[VIDEO];
         double lo = amp * BLACK, span = amp * (WHITE - BLACK);

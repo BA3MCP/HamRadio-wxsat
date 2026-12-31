@@ -97,7 +97,7 @@ final class StationScreen extends Screen {
             byte[] c = decode(str(data, "land"));
             String drops = str(data, "drops");
             if (a.length == n && b.length == n && c.length == n && drops.length() == Images.Product.size()) {
-               this.image = new Images.Product(str(data, "id"), str(data, "sat"), lng(data, "utc"), num(data, "rows"), num(data, "pixels"), a, b, c, drops);
+               this.image = new Images.Product(str(data, "id"), str(data, "sat"), lng(data, "utc"), num(data, "rows"), num(data, "pixels"), a, b, c, drops, str(data, "downlink"), str(data, "fec"));
                this.page = 4;
                this.init();
             }
@@ -616,9 +616,10 @@ final class StationScreen extends Screen {
       this.label(g, "站内任务：" + str(this.state, "sat") + " · " + str(this.state, "mode"), 84);
       this.text(g, str(this.state, "job"), 8, 100, -6234672);
       this.text(g, str(this.state, "status"), 8, 116, -1774096);
-      this.text(g, str(this.state, "reason"), 8, 132, -17538);
-      this.label(g, bool(this.state, "pending") ? "录制已就绪，点击解码后写入个人图库。" : "无等待解码的扫描。", 148);
-      this.label(g, "极轨任务按 UTC 预约；历史演示和静止轨道不可预约。", 168);
+      String stage = str(this.state, "scanStage");
+      if (!stage.isEmpty()) this.text(g, "阶段：" + (stage.length() > 52 ? stage.substring(0, 52) : stage), 8, 128, -5587514);
+      this.label(g, bool(this.state, "pending") ? "录制已就绪，点击解码后写入个人图库。" : "无等待解码的扫描。", 146);
+      this.label(g, fmt("极轨按 UTC 预约；当前 %.2f s/行（120 行约 %d s）。", dbl(this.state, "lineSeconds"), Math.round(dbl(this.state, "lineSeconds") * 120)), 164);
    }
 
    private void renderGallery(GuiGraphicsExtractor g) {
@@ -655,7 +656,9 @@ final class StationScreen extends Screen {
             }
          }
 
-         this.text(g, "缺行 " + this.image.missingRows() + " · 缺块像素 " + this.image.missingPixels() + " · " + this.local, 8, this.h - 39, -6234672);
+         String info = this.image.downlink() + (this.image.fecInfo().isEmpty() ? "" : " · " + this.image.fecInfo());
+         if (info.length() > 76) info = info.substring(0, 76);
+         this.text(g, "缺行 " + this.image.missingRows() + " · 缺块 " + this.image.missingPixels() + " · " + info, 8, this.h - 39, -6234672);
       }
    }
 
@@ -681,7 +684,7 @@ final class StationScreen extends Screen {
       String var2 = str(this.state, "id");
 
       return switch (var2) {
-         case "inline_bpf" -> i == 0 ? "中心 137.5 MHz · 带宽 3 MHz" : "中心 1694.1 MHz · 带宽 24 MHz";
+         case "inline_bpf" -> new String[]{"中心 137.5 MHz · 带宽 3 MHz", "中心 137.9 MHz · 带宽 3 MHz", "中心 1687.1 MHz · 带宽 4 MHz", "中心 1694.1 MHz · 带宽 4 MHz"}[i];
          case "inline_att" -> "衰减 " + new int[]{3, 6, 10, 20}[i] + " dB";
          case "inline_down" -> "本振 " + (1557.0 + i * 0.001) + " MHz · 转换损失 8 dB";
          case "inline_dcblock" -> "直流截止 · 插入损耗 0.45 dB";
