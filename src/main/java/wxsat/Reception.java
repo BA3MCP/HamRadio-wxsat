@@ -108,6 +108,9 @@ final class Reception {
         double fs=32.45+20*Math.log10(mhz)+20*Math.log10(Math.max(1,look.km()));
         double sky=l.isRaining()&&mhz>1000?.18/Math.max(.17,Math.sin(Math.toRadians(look.el()))):0;
         double input=sat.eirp()+effGain-pol-mismatchDb-fs-sky,dbm=input,net=1,factor=1;
+        double[] intRaw=WxParent.interferenceSources(l,antenna.e().getBlockPos(),sat.hz());
+        double[] intCur=new double[intRaw.length/2];
+        for(int k=0;k<intCur.length;k++)intCur[k]=intRaw[2*k+1]+effGain-3.0; // antenna gain on interferer + circular/linear polarization mismatch
         long carrier=sat.hz();double doppler=look.doppler();
         lines.add(String.format(Locale.ROOT,"%s %.1f dBi，偏轴 %.1f°，极化损失 %.1f dB",spec.zh(),effGain,degrees,pol));
         if(mismatchDb>0.12)lines.add(String.format(Locale.ROOT,"天线端失配 −%.2f dB（估算驻波 %.2f，馈线驻波损耗 ×%.2f）",mismatchDb,swrEst,coaxSwrFactor));
@@ -120,6 +123,7 @@ final class Reception {
         }
         for(int i=route.size()-1;i>=0;i--){
             var h=route.get(i);var stage=h.stage;var u=stage.u();String id=u.id;
+            long bpfCentre=0;double bpfBw=1;
             double gain=0,nf=0;
             if(!u.model().antenna()){
                 if(id.equals("inline_lna")||id.equals("mast_box")){
@@ -135,7 +139,8 @@ final class Reception {
                     int preset=Math.floorMod(u.setting,4);long centre=centers[preset];double bw=preset<2?3e6:4e6;
                     // 4th-order Butterworth bandpass skirt, ~0.9 dB insertion loss, 42 dB stopband limit.
                     double ratio=Math.abs(carrier+doppler-centre)/(bw/2);
-                    gain=Math.max(-42,-.9-10*Math.log10(1+Math.pow(ratio,8)));nf=-gain;
+                    gain=Blocking.bpfGainDb((long)Math.round(carrier+doppler),centre,bw);nf=-gain;
+                    bpfCentre=centre;bpfBw=bw;
                 }else if(id.equals("inline_att")){gain=-new int[]{3,6,10,20}[u.setting];nf=-gain;}
                 else if(id.equals("inline_down")){
                     if(!budget.add(l,stage,2))return fail(budget.problem);
@@ -145,14 +150,19 @@ final class Reception {
                 else if(id.equals("inline_dcblock")||id.equals("lightning_arrestor")){gain=-.45;nf=.45;}
                 if(h.backwards()){gain-=12;nf+=12;lines.add(u.model().zh()+"：方向接反");}
                 factor=noiseFactor(factor,net,pow(nf));net*=pow(gain);dbm+=gain;lines.add(String.format(Locale.ROOT,"%s %+.1f dB",u.model().zh(),gain));
+                for(int k=0;k<intCur.length;k++)intCur[k]+=id.equals("inline_bpf")?Blocking.bpfGainDb((long)intRaw[2*k],bpfCentre,bpfBw):gain;
             }
             double loss=Wiring.loss(h.wire,carrier/1e6)*coaxSwrFactor;factor=noiseFactor(factor,net,pow(loss));net*=pow(-loss);dbm-=loss;
+            for(int k=0;k<intCur.length;k++)intCur[k]-=loss;
             lines.add(String.format(Locale.ROOT,"%s %d 格 −%.2f dB",h.wire.line().equals("hardline_reel")?"馈管":"软同轴",h.wire.length(),loss));
         }
         double data=path.digital();
         if(data>0){factor=noiseFactor(factor,net,pow(data));net*=pow(-data);dbm-=data;lines.add(String.format(Locale.ROOT,"数字链路超长 −%.2f dB（USB 抖动 / 网线码率）",data));}
         factor=noiseFactor(factor,net,pow(sdr.u().id.equals("sdr_node")?2.3:3.5));
-        double nf=10*Math.log10(factor),noiseFloor=WxParent.noiseFloorDbm(sat.hz(),sat.width()),snr=input-(noiseFloor+nf),err=carrier+doppler-(tune.hz()+(tune.doppler()?doppler:0));
+        double desenseDb=Blocking.snrPenalty(intCur);
+        double nf=10*Math.log10(factor),noiseFloor=WxParent.noiseFloorDbm(sat.hz(),sat.width()),snr=input-(noiseFloor+nf)-desenseDb,err=carrier+doppler-(tune.hz()+(tune.doppler()?doppler:0));
+        if(desenseDb>=0.5)lines.add(String.format(Locale.ROOT,"带外强台前端阻塞：SNR 恶化 %.1f dB（建议靠近天线串 inline_bpf 滤除或避开强台频率）",desenseDb));
+        else if(intCur.length>0)lines.add("带外强干扰已被链路衰减/滤波压制（阻塞恶化 < 0.5 dB）");
         String reason="";double bwLimit=(tune.rate()-sat.width())/2.;
         if(Math.abs(err)>Math.min(bwLimit,Math.max(2500,sat.width()*.24)))reason="载波未在解调通带：请调谐或开启多普勒校正";
         else if(dbm+tune.gain()>-32)reason="ADC 过载：降低增益或串接衰减器";

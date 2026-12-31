@@ -115,7 +115,7 @@ tasks.register('wxsatReleaseContents') {
             def base = 'assets/hamradio_wxsat/'
             def m = parse.parse(z.getInputStream(artifact('fabric.mod.json')))
             assert m.id == 'hamradio_wxsat' && m.version == expectedVersion && m.license == 'Apache-2.0'
-            assert m.depends.hamradio == '>=3.2.3 <4' && m.depends.fabricloader == '>=0.20.1' && m.depends['fabric-api'] == '>=0.161.0'
+            assert m.depends.hamradio == '>=3.4.0 <4' && m.depends.fabricloader == '>=0.20.1' && m.depends['fabric-api'] == '>=0.161.0'
             assert !z.entries().toList().any { it.name == 'radio/HamRadio.class' || it.name == 'radio/Device.class' || it.name.startsWith('assets/hamradio/') || it.name.startsWith('hamradio-') }
             assert z.entries().toList().count { it.name.startsWith(base+'textures/item/') && it.name.endsWith('.png') && !it.name.endsWith('_mesh.png') } == 47
             z.entries().toList().findAll { it.name.startsWith(base+'textures/item/') && it.name.endsWith('.png') && !it.name.endsWith('_mesh.png') }.each { e ->

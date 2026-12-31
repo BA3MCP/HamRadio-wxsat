@@ -82,6 +82,12 @@ public final class OfflineChecks {
         var q=new Reservations.Request(UUID.randomUUID(),"minecraft:overworld",0,UUID.randomUUID(),57166,new Reception.Tune(137900000,1024000,24,"RHCP",false,true,0),100,220);
         t(Reservations.eligible(q,105)&&!Reservations.eligible(q,221),"past reservations never restart");
         t(!Signal.audible(true,2,5)&&Signal.audible(true,5,5)&&!Signal.audible(false,9,5),"squelch gate");
+        // Front-end off-band blocking and inline_bpf frequency-selective suppression.
+        t(Math.abs(Blocking.bpfGainDb(137_900_000L,137_900_000L,3_000_000)+0.9)<1e-6,"BPF passband insertion loss is ~0.9 dB at centre");
+        t(Blocking.bpfGainDb(145_850_000L,137_900_000L,3_000_000)<-35,"BPF suppresses an 8 MHz-offset strong interferer by >35 dB");
+        double unfiltered=Blocking.snrPenalty(new double[]{-18,-30}),filtered=Blocking.snrPenalty(new double[]{-60,-72});
+        t(unfiltered>15.0&&filtered==0.0,"strong off-band signal desenses front-end until filtered/attenuated below threshold");
+        t(Blocking.snrPenalty(new double[0])==0,"no interferers means zero blocking penalty");
         for(String mode:List.of("APT","LRPT","HRIT")){var s=Signal.sample(mode,23,12,0,1_024_000,24,5);same(s.spectrum().length,64);same(s.pcm().length,960);}
         var sp0=Signal.sample("APT",23,20,0,1_024_000,24,5).spectrum();var sp1=Signal.sample("APT",23,20,250_000,1_024_000,24,5).spectrum();
         t(!Arrays.equals(sp0,sp1),"spectrum reacts to carrier offset");
