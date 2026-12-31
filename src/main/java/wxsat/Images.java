@@ -343,21 +343,19 @@ public final class Images {
                 segLost += res.uncorrectableUnits(); segOk += res.unitsOk(); lastStage = res.stage();
                 if (!ok[row]) bad++;
             } else {
-                // APT: nighttime channels A & B both carry infrared (NOAA night mode); daytime A visible, B infrared.
+                // APT: real 2080-pixel NOAA line framing (Sync 39 + Space 47 + Video 909 + Telemetry 45 per channel).
+                // Daytime A = AVHRR visible ch2 (format 2), night A = ch4 IR (format 4); B is always ch4 IR.
                 boolean night = rowNight[row];
                 if (night) nightRows++;
-                int[] wedge = {25, 55, 85, 115, 145, 175, 205, 235};
-                var tele = new byte[Apt.TELE];
-                tele[0] = 0x7e; tele[1] = 0x7e;
-                for (int k = 2; k < Apt.TELE; k++) tele[k] = (byte) wedge[((k - 2) / 5 + (int) (rowUtcSec / 30)) % wedge.length];
+                String fmtA = night ? "4" : "2", fmtB = "4";
                 byte[] ta = new byte[W], tb = new byte[W];
                 for (int c = 0; c < W; c++) {
                     byte srcA = night ? vb[c] : va[c];
                     ta[c] = srcA == Signal.MISSING ? 0 : srcA;
                     tb[c] = vb[c] == Signal.MISSING ? 0 : vb[c];
                 }
-                float[] samples = Apt.modulate(new Apt.Line(ta, tb, tele), amp, snr, rnd);
-                var rx = aptTracking ? Apt.demodulateSearched(samples, amp, lastAptShift, 2) : Apt.demodulateSearched(samples, amp);
+                float[] samples = Apt.modulate(Apt.line(ta, tb, fmtA, fmtB, row), amp, snr, rnd);
+                var rx = aptTracking ? Apt.demodulateSearched(samples, amp, lastAptShift, Apt.TRACK_SAMPLES) : Apt.demodulateSearched(samples, amp);
                 if (rx.line() == null && aptTracking) {
                     // Tracking window missed: one immediate blind re-acquisition fallback before declaring dropout.
                     rx = Apt.demodulateSearched(samples, amp);
@@ -367,7 +365,7 @@ public final class Images {
                 else {
                     lastAptShift = rx.shift();
                     aptTracking = true;
-                    lastStage = lastAptShift != 0 ? "APT 锁定偏移 " + lastAptShift + " 采样（行倾斜）" : "APT 1040 Hz 同步锁定";
+                    lastStage = lastAptShift != 0 ? "APT 锁定偏移 " + lastAptShift + " 采样（行倾斜）" : "APT 2400 Hz 副载波锁定";
                     for (int c = 0; c < W; c++) {
                         if (!wasMissing[c]) { va[c] = rx.line().a()[c]; vb[c] = rx.line().b()[c]; }
                     }
@@ -448,7 +446,7 @@ public final class Images {
             String fec;
             if (mode.equals("LRPT")) fec = "RS 已纠码字 " + rsCorrected + " · 不可纠突发 " + rsUncorrected + " 块 · " + lastStage;
             else if (mode.equals("HRIT")) fec = "段校验通过 " + segOk + " / 丢弃 " + segLost + " 段 · " + lastStage;
-            else fec = "1040 Hz 同步相关解调 · 丢行 " + bad + (nightRows > 0 ? " · 含夜间 A/B 双红外通道" : " · 白天 A 可见 B 红外");
+            else fec = "2400 Hz 副载波包络解调 · 39 位同步码 · 丢行 " + bad + (nightRows > 0 ? " · 含夜间 A/B 双红外通道" : " · 白天 A 可见 B 红外");
             return new Product(id.toString(), sat, started, gaps, missing, vis, ir, mat, cldOut, droppedSb.toString(), nightSb.toString(),
                     pw, ph, groundW / pw, groundH / ph, mode, fec);
         }

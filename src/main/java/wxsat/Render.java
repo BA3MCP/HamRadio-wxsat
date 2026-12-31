@@ -43,7 +43,7 @@ public final class Render {
      * Renders one pixel of a composite strip.
      *
      * @param mode         0 grayscale channel A, 1 false colour (cloud-white overlay by day, IR enhancement at night), 2 IR thermal palette
-     * @param frameBars    APT sync bars on both sides of the video plus a telemetry calibration wedge strip on the far right
+     * @param frameBars    APT sync bars (real 39-bit Sync A / Sync B patterns) on both sides of the video plus an AVHRR telemetry wedge strip on the far right
      */
     public static int pixel(int mode, int v, int ir, int mat, int cloud, boolean night, boolean droppedLine,
                             int x, int y, int width, int height, boolean frameBars, long utc) {
@@ -54,27 +54,29 @@ public final class Render {
             return rgb(g, g, g + 2);
         }
 
-        int syncW = frameBars ? Math.max(2, (int) Math.round(width * 0.028)) : 0;
-        int teleW = frameBars ? Math.max(3, (int) Math.round(width * 0.024)) : 0;
-        if (frameBars && x < syncW) {
-            // Sync A: alternating bright/dark vertical bars (~1040 Hz after envelope).
-            int bright = (x & 1) == 0 ? 234 : 22;
-            int jitter = (hash(x, y, 23) % 5) - 2;
-            return rgb(bright + jitter, bright + jitter, bright + jitter);
-        }
-        if (frameBars && x >= width - syncW - teleW && x < width - teleW) {
-            // Sync B shifted by half bar spacing (90-degree phase shift in carrier).
-            int bright = (x & 1) == 1 ? 234 : 22;
-            int jitter = (hash(x, y, 29) % 5) - 2;
-            return rgb(bright + jitter, bright + jitter, bright + jitter);
-        }
-        if (frameBars && x >= width - teleW) {
-            // Telemetry calibration wedge: 8 stacked grey steps in 16 blocks rotating every ~30 s.
-            int cellH = Math.max(3, height / 16);
-            int wedge = Math.floorMod(y / cellH + (int) ((utc / 30) % 8), 8);
-            int level = 25 + wedge * 29;
-            if (y % cellH == 0) level = 14;
-            return rgb(level, level, level);
+        if (frameBars) {
+            int syncW = Math.max(2, (int) Math.round(width * 0.028));
+            int teleW = Math.max(3, (int) Math.round(width * 0.024));
+            if (x < syncW) {
+                // Sync A: real 39-bit pattern (7 cycles of 1040 Hz bars) scaled into the left strip.
+                int bit = (int) Math.min(Apt.SYNC - 1, (long) x * Apt.SYNC / syncW);
+                int bar = Apt.syncBit(false, bit) ? 234 : 22;
+                int jitter = (hash(x, y, 23) % 5) - 2;
+                return rgb(bar + jitter, bar + jitter, bar + jitter);
+            }
+            if (x >= width - syncW - teleW && x < width - teleW) {
+                // Sync B: real 39-bit pattern (7 cycles of 832 Hz bars) before the telemetry strip.
+                int rel = x - (width - syncW - teleW);
+                int bit = (int) Math.min(Apt.SYNC - 1, (long) rel * Apt.SYNC / syncW);
+                int bar = Apt.syncBit(true, bit) ? 234 : 22;
+                int jitter = (hash(x, y, 29) % 5) - 2;
+                return rgb(bar + jitter, bar + jitter, bar + jitter);
+            }
+            if (x >= width - teleW) {
+                // Telemetry B wedge: AVHRR ch4 grey table, one step every 8 lines, 128-line cycle.
+                int level = Apt.telemetryLevel(true, "4", y);
+                return rgb(level, level, level);
+            }
         }
 
         // Missing pixels: digital segment loss = dark noisy flecks; unloaded ground = dark slate (no purple).

@@ -64,11 +64,11 @@ final class Signal {
         for(int i=0;i<Math.max(PCM,FFT_N);i++){
             double out;
             if(apt){
-                // ~26 samples per APT pixel (909 pixels / 0.5 s at 48 kHz).
-                int px=(i/26+Math.abs((int)(seed&63)))%SIZE;
+                // 48 kHz monitor audio: 4160 APT pixels/s (2080 px per 0.5 s line, ~11.5 samples per pixel).
+                // Sync A (39 px, 1040 Hz) sits at line start; Sync B (39 px, 832 Hz) starts at pixel 1040.
+                int px=(int)((long)i*4160/RATE+Math.abs((int)(seed&63)))%Apt.LINE;
                 double level=.15+.85*((data*(px+3)>>((px&3)*4))&31)/31.0;
-                // Sync bursts every ~26.4 px (sync header 2.4 kHz carrier AM 100%, 1040 Hz envelope character approximated by brief loud sync pulse).
-                boolean sync=(i/26)%181<3;
+                boolean sync=px<Apt.SYNC||(px>=Apt.HALF&&px<Apt.HALF+Apt.SYNC);
                 if(sync)level=1.0;
                 double sub=Math.sin(2*Math.PI*subHz*i/RATE)*strength*level;
                 out=sub+rnd.nextGaussian()*noiseSigma;

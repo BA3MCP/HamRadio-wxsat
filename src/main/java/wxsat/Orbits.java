@@ -176,7 +176,7 @@ public final class Orbits {
     private static Map<Integer,String[]> fetchGroup(String group,Path tleDir){
         try{
             String url="https://celestrak.org/NORAD/elements/gp.php?GROUP="+URLEncoder.encode(group,StandardCharsets.UTF_8)+"&FORMAT=TLE";
-            var req=HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(12)).header("User-Agent","HamRadio-wxsat/1.3.5").build();
+            var req=HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(12)).header("User-Agent","HamRadio-wxsat/1.3.6").build();
             var res=HTTP.send(req,HttpResponse.BodyHandlers.ofString(StandardCharsets.US_ASCII));
             if(res.statusCode()!=200)return Map.of();
             String body=res.body();
@@ -196,7 +196,7 @@ public final class Orbits {
     private static String[] fetchOne(int id){
         try{
             var req=HttpRequest.newBuilder(URI.create("https://celestrak.org/NORAD/elements/gp.php?CATNR="+id+"&FORMAT=TLE"))
-                .timeout(Duration.ofSeconds(8)).header("User-Agent","HamRadio-wxsat/1.3.5").build();
+                .timeout(Duration.ofSeconds(8)).header("User-Agent","HamRadio-wxsat/1.3.6").build();
             var res=HTTP.send(req,HttpResponse.BodyHandlers.ofString(StandardCharsets.US_ASCII));
             if(res.statusCode()!=200)return null;
             return firstPair(res.body());

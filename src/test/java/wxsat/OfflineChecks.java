@@ -116,10 +116,10 @@ public final class OfflineChecks {
         same(Orbits.sat(41836).polar(),"RHCP");same(Orbits.sat(60133).polar(),"LINEAR");same(Orbits.sat(40732).polar(),"LINEAR");
         same(Orbits.sat(43823).hz(),1_695_400_000L);same(Orbits.sat(43823).polar(),"RHCP");
         WxConfig.realisticSchedule=false;t(Orbits.transmitterOnAir(Orbits.sat(25338),1_700_000_000L),"off-air schedule disabled by default");
-        byte[] sGa=new byte[Apt.VIDEO],sGb=new byte[Apt.VIDEO],sTele=new byte[Apt.TELE];for(int k=0;k<Apt.VIDEO;k++){sGa[k]=(byte)(k*255/(Apt.VIDEO-1));sGb[k]=(byte)(255-k*255/(Apt.VIDEO-1));}
-        var base=Apt.modulate(new Apt.Line(sGa,sGb,sTele),1,30,new SplittableRandom(11));float[] shifted=new float[base.length];
+        byte[] sGa=new byte[Apt.VIDEO],sGb=new byte[Apt.VIDEO];for(int k=0;k<Apt.VIDEO;k++){sGa[k]=(byte)(k*255/(Apt.VIDEO-1));sGb[k]=(byte)(255-k*255/(Apt.VIDEO-1));}
+        var base=Apt.modulate(Apt.line(sGa,sGb,"2","4",0),1,30,new SplittableRandom(11));float[] shifted=new float[base.length];
         for(int i=0;i<base.length;i++)shifted[(i+8)%base.length]=base[i];
-        var sr=Apt.demodulateSearched(shifted,1);t(sr.line()!=null&&sr.shift()==8,"APT search recovers +8 sample offset, got "+sr.shift());
+        var sr=Apt.demodulateSearched(shifted,1);t(sr.line()!=null&&sr.shift()==8,"APT search recovers +8 sample offset at 3 samples/pixel, got "+sr.shift());
         byte[] va=new byte[Apt.VIDEO],vb=new byte[Apt.VIDEO],vm=new byte[Apt.VIDEO];Arrays.fill(va,(byte)80);Arrays.fill(vb,(byte)120);Arrays.fill(vm,(byte)4);
         var cleanLrpt=DigitalLink.lrptRow(va.clone(),vb.clone(),vm.clone(),22,4,99,Apt.VIDEO);
         var lostLrpt=DigitalLink.lrptRow(va.clone(),vb.clone(),vm.clone(),-10,4,99,Apt.VIDEO);
@@ -141,15 +141,14 @@ public final class OfflineChecks {
         t(!Earth.land(-40,-140),"South Pacific is water");
         t(Earth.cloud(39.9,116.4,0)>=0&&Earth.cloud(39.9,116.4,0)<=1,"cloud in range");
         byte[] ga=new byte[Apt.VIDEO],gb=new byte[Apt.VIDEO];for(int k=0;k<Apt.VIDEO;k++){ga[k]=(byte)(k*255/(Apt.VIDEO-1));gb[k]=(byte)(255-k*255/(Apt.VIDEO-1));}
-        var tele=new byte[Apt.TELE];
-        var line=new Apt.Line(ga,gb,tele);
+        var line=Apt.line(ga,gb,"2","4",0);
         var good=Apt.demodulate(Apt.modulate(line,1,34,new java.util.SplittableRandom(7)),1);
-        t(good!=null,"sync locks at 34 dB");same(good.tele().length,Apt.TELE);
+        t(good!=null,"sync locks at 34 dB");same(good.teleA().length,Apt.TELE);same(good.teleB().length,Apt.TELE);
         int worst=0;double sum=0;for(int k=0;k<Apt.VIDEO;k++){int e=Math.abs(Byte.toUnsignedInt(good.a()[k])-Byte.toUnsignedInt(ga[k]));worst=Math.max(worst,e);sum+=e;}
         t(sum/Apt.VIDEO<=4,"mean video error within 4 levels, got "+sum/Apt.VIDEO);
         t(worst<=40,"worst video error within 40 levels, got "+worst);
         t(Apt.demodulate(Apt.modulate(line,1,-20,new java.util.SplittableRandom(7)),1)==null,"no sync at -20 dB, line dropped");
-        same(Apt.SYNC*2+Apt.VIDEO*2+Apt.TELE+Apt.SPACE,Apt.LINE);
+        same(Apt.SYNC*2+Apt.SPACE*2+Apt.VIDEO*2+Apt.TELE*2,Apt.LINE);
         same(Signal.pixel(0,0,90,0,false),0);
         same(Signal.pixel(0,200,90,0,false),0xC8C8C8);
         int dropCol=Signal.pixel(0,120,120,0,true);
@@ -162,6 +161,50 @@ public final class OfflineChecks {
         var bytes=new ByteArrayOutputStream();t(ImageIO.write(output,"PNG",bytes),"PNG writer available");
         same(ImageIO.read(new ByteArrayInputStream(bytes.toByteArray())).getRGB(img.width()/2,5)&0xffffff,unImg);
     }
+    static void aptFormat(){
+        // Real NOAA APT framing: 39 sync + 47 space + 909 video + 45 telemetry per channel, twice = 2080 px.
+        same(Apt.SYNC*2+Apt.SPACE*2+Apt.VIDEO*2+Apt.TELE*2,Apt.LINE);
+        same(Apt.HALF*2,Apt.LINE);
+        same(Apt.LINE*Apt.SPP,Apt.SAMPLES);
+        same(Apt.RATE,12480);same(Apt.SPP,3);
+        same(Apt.SYNC_A.length(),39);same(Apt.SYNC_B.length(),39);
+        t(Apt.SYNC_A.startsWith("00001100")&&Apt.SYNC_B.startsWith("00001110"),"sync codes match NOAA APT A/B 39-bit patterns");
+        // AVHRR telemetry: 16-entry tables per format, one level every 8 lines, 128-line cycle.
+        same(Apt.telemetryLevel(false,"3b",0),27);same(Apt.telemetryLevel(false,"3b",8),60);
+        same(Apt.telemetryLevel(false,"3b",127),95);same(Apt.telemetryLevel(false,"3b",128),27);
+        same(Apt.telemetryLevel(true,"4",0),27);same(Apt.telemetryLevel(true,"4",127),126);
+        same(Apt.telemetryLevel(false,"5",120),160);same(Apt.telemetryLevel(true,"3b",104),90);same(Apt.telemetryLevel(true,"1",104),0);
+        t(Apt.infrared("3b")&&Apt.infrared("4")&&Apt.infrared("5")&&!Apt.infrared("1")&&!Apt.infrared("2"),"AVHRR 3b/4/5 are infrared formats, 1/2 visible");
+        // Space polarity: IR default white, visible default black; first two rows of each 120-row cycle invert.
+        same(Apt.spaceLevel("4",0),0);same(Apt.spaceLevel("4",2),255);same(Apt.spaceLevel("4",119),255);same(Apt.spaceLevel("4",120),0);
+        same(Apt.spaceLevel("2",0),255);same(Apt.spaceLevel("2",2),0);same(Apt.spaceLevel("2",120),255);
+        // rawRow layout matches the reference encoder pixel-for-pixel.
+        byte[] va=new byte[Apt.VIDEO],vb=new byte[Apt.VIDEO];for(int k=0;k<Apt.VIDEO;k++){va[k]=(byte)(k%251);vb[k]=(byte)(250-k%251);}
+        var ln=Apt.line(va,vb,"4","4",16);
+        byte[] raw=Apt.rawRow(ln);
+        same(raw.length,Apt.LINE);
+        for(int k=0;k<Apt.SYNC;k++)same(Byte.toUnsignedInt(raw[k]),Apt.SYNC_A.charAt(k)=='1'?255:0);
+        for(int k=0;k<Apt.SPACE;k++)same(Byte.toUnsignedInt(raw[Apt.SYNC+k]),ln.spaceA());
+        for(int k=0;k<Apt.VIDEO;k++)same(Byte.toUnsignedInt(raw[Apt.SYNC+Apt.SPACE+k]),Byte.toUnsignedInt(va[k]));
+        int teleA=Apt.SYNC+Apt.SPACE+Apt.VIDEO;
+        for(int k=0;k<Apt.TELE;k++)same(Byte.toUnsignedInt(raw[teleA+k]),Apt.telemetryLevel(false,"4",16));
+        for(int k=0;k<Apt.SYNC;k++)same(Byte.toUnsignedInt(raw[Apt.HALF+k]),Apt.SYNC_B.charAt(k)=='1'?255:0);
+        int videoB=Apt.HALF+Apt.SYNC+Apt.SPACE;
+        for(int k=0;k<Apt.VIDEO;k++)same(Byte.toUnsignedInt(raw[videoB+k]),Byte.toUnsignedInt(vb[k]));
+        int teleB=Apt.HALF+Apt.SYNC+Apt.SPACE+Apt.VIDEO;
+        for(int k=0;k<Apt.TELE;k++)same(Byte.toUnsignedInt(raw[teleB+k]),Apt.telemetryLevel(true,"4",16));
+        // No infrared-damage fault mode: video and telemetry tables stay intact on both channels.
+        same(Byte.toUnsignedInt(Apt.rawRow(Apt.line(va,vb,"4","4",0))[Apt.SYNC+Apt.SPACE+450]),Byte.toUnsignedInt(va[450]));
+        // Full 12480 Hz / 2400 Hz modem round-trip recovers both video channels, telemetry arrays and space levels.
+        var demo=Apt.line(va,vb,"2","4",16);
+        var rx=Apt.demodulate(Apt.modulate(demo,1,34,new SplittableRandom(5)),1);
+        t(rx!=null,"real 2080-pixel APT row demodulates at 34 dB");
+        same(rx.teleA().length,Apt.TELE);same(rx.teleB().length,Apt.TELE);
+        t(Math.abs(rx.spaceA()-Apt.spaceLevel("2",16))<=8&&Math.abs(rx.spaceB()-Apt.spaceLevel("4",16))<=8,"space segment levels recovered (dark visible / white IR)");
+        double meanA=0,meanB=0;
+        for(int k=0;k<Apt.VIDEO;k++){meanA+=Math.abs(Byte.toUnsignedInt(rx.a()[k])-Byte.toUnsignedInt(va[k]));meanB+=Math.abs(Byte.toUnsignedInt(rx.b()[k])-Byte.toUnsignedInt(vb[k]));}
+        t(meanA/Apt.VIDEO<=4&&meanB/Apt.VIDEO<=4,"both video channels recovered within noise at 34 dB: "+meanA/Apt.VIDEO+"/"+meanB/Apt.VIDEO);
+    }
     static void recordingRules(){
         same(RecordingRules.MIN_ROWS,4);
         t(!RecordingRules.canSave(0)&&!RecordingRules.canSave(3)&&RecordingRules.canSave(4)&&RecordingRules.canSave(120),"unified >=4 row save gate for all end paths");
@@ -172,7 +215,7 @@ public final class OfflineChecks {
         t(RecordingRules.rowSnr(true,false,Double.NaN)==RecordingRules.HARD_FAIL_ROW_SNR,"non-finite SNR safely mapped to drop");
         same(Math.round(RecordingRules.rowSnr(false,false,Double.NEGATIVE_INFINITY)*100),Math.round(RecordingRules.HARD_FAIL_ROW_SNR*100));
         byte[] g=new byte[Apt.VIDEO],ib=new byte[Apt.VIDEO];for(int k=0;k<Apt.VIDEO;k++){g[k]=(byte)(k%200);ib[k]=(byte)(255-k%200);}
-        var line=new Apt.Line(g,ib,new byte[Apt.TELE]);
+        var line=Apt.line(g,ib,"4","4",0);
         double hardSn=RecordingRules.rowSnr(false,false,30.0);
         t(Apt.demodulate(Apt.modulate(line,1,hardSn,new java.util.SplittableRandom(9)),1)==null,"rows sampled during hard link outage lose APT sync instead of rendering fake clean image");
         // Gallery page math.
@@ -335,15 +378,30 @@ public final class OfflineChecks {
         int digLoss=rp(1,255,255,Render.DIGITAL_LOSS_MAT,255,false,false,50,false);
         t(((digLoss>>16)&255)<60,"digital segment loss renders dark noisy flecks");
 
-        // APT frame bars: Sync A bright/dark vertical bars, Sync B inverted, telemetry wedge steps, dropped line black across bars.
-        int sA0=rp(0,120,120,0,0,false,false,0,true),sA1=rp(0,120,120,0,0,false,false,1,true);
-        t(((sA0>>16)&255)>200&&((sA1>>16)&255)<50,"Sync A alternates bright/dark bars");
-        int sB0=rp(0,120,120,0,0,false,false,189,true),sB1=rp(0,120,120,0,0,false,false,190,true);
-        t(((sB0>>16)&255)>200&&((sB1>>16)&255)<50,"Sync B half-period shifted relative to Sync A");
+        // APT frame bars: real 39-bit Sync A/B patterns in the side strips, AVHRR telemetry wedge, dropped line black across bars.
+        int syncW=Math.max(2,(int)Math.round(200*0.028)),teleW=Math.max(3,(int)Math.round(200*0.024));
+        int brightA=-1,darkA=-1,brightB=-1,darkB=-1;
+        for(int x=0;x<syncW;x++){
+            int bit=(int)Math.min(Apt.SYNC-1,(long)x*Apt.SYNC/syncW);
+            int gA=(rp(0,120,120,0,0,false,false,x,true)>>16)&255;
+            if(Apt.syncBit(false,bit)&&gA>200)brightA=x;
+            if(!Apt.syncBit(false,bit)&&gA<50)darkA=x;
+            int gB=(rp(0,120,120,0,0,false,false,200-syncW-teleW+x,true)>>16)&255;
+            if(Apt.syncBit(true,bit)&&gB>200)brightB=x;
+            if(!Apt.syncBit(true,bit)&&gB<50)darkB=x;
+        }
+        t(brightA>=0&&darkA>=0&&brightB>=0&&darkB>=0,"Sync A/B strips follow real 39-bit 1040/832 Hz patterns");
         var wedges=new java.util.HashSet<Integer>();
-        for(int y=0;y<100;y++)wedges.add(Render.pixel(0,0,0,0,0,false,false,197,y,200,100,true,1_700_000_000L));
+        boolean wedgeMatches=true;
+        for(int y=0;y<100;y++){
+            int expect=Apt.telemetryLevel(true,"4",y);
+            int got=Render.pixel(0,0,0,0,0,false,false,197,y,200,100,true,1_700_000_000L);
+            int g=(got>>16)&255;wedges.add(g);
+            if(g!=expect)wedgeMatches=false;
+        }
         t(wedges.size()>=6,"telemetry calibration wedge strip has >=6 distinct grey levels, got "+wedges.size());
-        int dropOnSync=rp(0,200,200,0,0,false,true,0,true);
+        t(wedgeMatches,"telemetry wedge follows AVHRR format-4 16-level table (8 rows per step)");
+        int dropOnSync=rp(0,200,200,0,0,false,true,brightA>=0?brightA:0,true);
         t(((dropOnSync>>16)&255)<50,"APT dropped line blacks out sync strip too (classic black dropout streak)");
     }
     static void scanAndTransfer() throws Exception {
@@ -478,7 +536,15 @@ public final class OfflineChecks {
                 t(bi!=null&&bi.getWidth()==Apt.VIDEO&&bi.getHeight()==60,"full-res PNG dimensions 909x60 for "+suffix);
             }
             BufferedImage mainImg=ImageIO.read(tmp.resolve(prod.id()+".png").toFile());
-            t(((mainImg.getRGB(0,0)>>16)&255)>180,"full-res PNG includes bright APT sync bar at x=0");
+            int sw=Math.max(2,(int)Math.round(Apt.VIDEO*0.028));
+            boolean syncBright=false,syncDark=false;
+            for(int x=0;x<sw;x++){
+                int bit=(int)Math.min(Apt.SYNC-1,(long)x*Apt.SYNC/sw);
+                int g=(mainImg.getRGB(x,0)>>16)&255;
+                if(Apt.syncBit(false,bit)&&g>200)syncBright=true;
+                if(!Apt.syncBit(false,bit)&&g<50)syncDark=true;
+            }
+            t(syncBright&&syncDark,"full-res PNG includes real APT Sync A bars in the left strip");
             t(!Files.exists(tmp.resolve(prod.id()+".json")),"saveToDir not called yet, no JSON committed");
             t(Images.saveToDir(tmp,prod,0),"saveToDir keep=0 succeeds for first product");
 
@@ -531,5 +597,5 @@ public final class OfflineChecks {
     static boolean rejectIO(IoAction act){
         try{act.run();return false;}catch(java.io.IOException|IllegalArgumentException ex){return true;}catch(Exception ex){return false;}
     }
-    public static void main(String[] args) throws Exception{orbit();circuits();signal();recordingRules();imaging();rendering();scanAndTransfer();System.out.println("HamRadio-wxsat: "+checks+" offline assertions passed (no game process)");}
+    public static void main(String[] args) throws Exception{orbit();circuits();signal();aptFormat();recordingRules();imaging();rendering();scanAndTransfer();System.out.println("HamRadio-wxsat: "+checks+" offline assertions passed (no game process)");}
 }
