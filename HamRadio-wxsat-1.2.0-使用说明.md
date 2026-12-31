@@ -403,7 +403,7 @@
 |位置|内容|
 |-|-|
 |`config/hamradio-wxsat/orbit.properties`|`online`、`interval`、`group`，控制联网取 TLE 的开关、间隔与分组|
-|`config/hamradio-wxsat/realism.properties`（1.3.0 新增）|`line_interval_ticks=10`（行间隔游戏 tick，10=0.5 s/行）、`realistic_schedule=false`（卫星停播模拟，默认关）、`geo_scan_seconds=180`（GEO 整幅扫描秒数）、`rotator_min_el=3.0`（云台最低跟踪仰角）、`rotator_speed_deg_s=14.0`（云台角速度）、`wind_jitter=true`（雨雪风致抖动），以及可选 `origin_lat` / `origin_lon`（世界原点经纬度，留空自动跟随母模组地面站观测点）|
+|`config/hamradio-wxsat/realism.properties`（1.3.0 新增）|`line_interval_ticks=10`（行间隔游戏 tick，10=0.5 s/行）、`realistic_schedule=false`（卫星停播模拟，默认关）、`geo_scan_seconds=180`（GEO 整幅扫描秒数）、`rotator_min_el=3.0`（云台最低跟踪仰角）、`rotator_speed_deg_s=14.0`（云台角速度）、`wind_jitter=true`（雨雪风致抖动）、`pre_aos_seconds=30`（1.3.3 起：预约提前预热秒数，0–50）、`acquire_grace_seconds=150`（1.3.3 起：升起后信号捕获宽限秒数，30–300），以及可选 `origin_lat` / `origin_lon`（世界原点经纬度，留空自动跟随母模组地面站观测点）|
 |`config/hamradio-wxsat/panel-export.json`|给外部面板的站点与地图导出，服务端每 5 秒重写|
 |`config/hamradio-wxsat/panel-map.png`|导出的 256×256 俯视底图，每 10 分钟重建|
 |`world/hamradio-wxsat/gallery/<玩家 UUID>/`|解码后的图，每人最多 8 个文件|
@@ -461,7 +461,7 @@
 
 **用法**：
 
-* `fabric.mod.json` 声明 `depends.hamradio`：wxsat **1.3.2 起为 `>=3.4.0 <4`**（支持 HamRadio 3.4.0 与 3.5.x；1.3.2 新增带外强台前端阻塞与 `inline_bpf` 抗阻塞联动）。历史版本：wxsat 1.3.1 为 `>=3.2.3 <4`，1.3.0 为 `<3.4`（不能搭配 3.4.0 及以上）。
+* `fabric.mod.json` 声明 `depends.hamradio`：wxsat **1.3.2 起为 `>=3.4.0 <4`**（支持 HamRadio 3.4.0、3.5.0、3.5.1 及 3.5.x；1.3.2 新增带外强台前端阻塞与 `inline_bpf` 抗阻塞联动，1.3.3 新增预约录制自动入库与多设备防覆盖）。历史版本：wxsat 1.3.1 为 `>=3.2.3 <4`，1.3.0 为 `<3.4`（不能搭配 3.4.0 及以上）。
 * 卸载前拆掉设备、取回图库里要留的 PNG、关服、备份世界。
 * 从双端 `mods` 移除即可，没有残留注册项。
 

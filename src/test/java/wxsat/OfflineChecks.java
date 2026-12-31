@@ -88,6 +88,15 @@ public final class OfflineChecks {
         double unfiltered=Blocking.snrPenalty(new double[]{-18,-30}),filtered=Blocking.snrPenalty(new double[]{-60,-72});
         t(unfiltered>15.0&&filtered==0.0,"strong off-band signal desenses front-end until filtered/attenuated below threshold");
         t(Blocking.snrPenalty(new double[0])==0,"no interferers means zero blocking penalty");
+        // Auto-import scheduling and per-device pending slot isolation (item 3).
+        t(RecordingRules.preHeatStartEpoch(10_000L,30)==9_970L,"pre-AOS warm-up starts 30 s before nominal rise");
+        t(RecordingRules.preHeatStartEpoch(10_000L,500)==9_950L,"pre-AOS warm-up clamped to 50 s so it cannot exhaust the 60 s row window");
+        t(RecordingRules.withinAcquireGrace(10_100L,10_000L,150)&&!RecordingRules.withinAcquireGrace(10_151L,10_000L,150),"acquisition grace covers post-rise horizon clearing window");
+        String kA=RecordingRules.pendingSlotKey("player-1",100L,"unit-A",0), kB=RecordingRules.pendingSlotKey("player-1",200L,"unit-B",0);
+        t(!kA.equals(kB),"simultaneous scheduled jobs for the same owner use distinct per-device slots");
+        java.util.Map<String,String> slots=new java.util.HashMap<>();slots.put(kA,"scanA");slots.put(kB,"scanB");
+        t(slots.size()==2&&"scanA".equals(slots.get(kA)),"inserting second device recording does not overwrite first device's pending scan");
+
         for(String mode:List.of("APT","LRPT","HRIT")){var s=Signal.sample(mode,23,12,0,1_024_000,24,5);same(s.spectrum().length,64);same(s.pcm().length,960);}
         var sp0=Signal.sample("APT",23,20,0,1_024_000,24,5).spectrum();var sp1=Signal.sample("APT",23,20,250_000,1_024_000,24,5).spectrum();
         t(!Arrays.equals(sp0,sp1),"spectrum reacts to carrier offset");

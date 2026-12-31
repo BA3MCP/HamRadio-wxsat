@@ -12,6 +12,8 @@ public final class WxConfig {
     public static volatile double rotatorMinEl = 3.0;
     public static volatile double rotatorSpeedDegS = 14.0;
     public static volatile boolean windJitter = true;
+    public static volatile int preAosSeconds = 30;
+    public static volatile int acquireGraceSeconds = 150;
     private static volatile boolean loaded;
 
     public static synchronized void load() {
@@ -33,6 +35,10 @@ public final class WxConfig {
                     rotator_speed_deg_s=14.0
                     # 雨雪大风天气下的云台指向风致抖动。
                     wind_jitter=true
+                    # 预约过境提前多少秒开始检查电源与信号链路（预热捕获，0-50 秒，信号锁定后才正式计行）。
+                    pre_aos_seconds=30
+                    # 预约在升起后多少秒内持续捕获信号（遮挡地平线或低仰角晚出信号宽限，30-300 秒）。
+                    acquire_grace_seconds=150
                     # 可选：固定世界原点经纬度（默认留空自动跟随母模组 HamRadio 的地面站观测点）。
                     # origin_lat=
                     # origin_lon=
@@ -46,6 +52,8 @@ public final class WxConfig {
             rotatorMinEl = parseDouble(p.getProperty("rotator_min_el"), 3.0, 0.0, 30.0);
             rotatorSpeedDegS = parseDouble(p.getProperty("rotator_speed_deg_s"), 14.0, 2.0, 120.0);
             windJitter = Boolean.parseBoolean(p.getProperty("wind_jitter", "true").trim());
+            preAosSeconds = parseInt(p.getProperty("pre_aos_seconds"), 30, 0, 50);
+            acquireGraceSeconds = parseInt(p.getProperty("acquire_grace_seconds"), 150, 30, 300);
             String latS = p.getProperty("origin_lat", "").trim(), lonS = p.getProperty("origin_lon", "").trim();
             if (!latS.isEmpty() && !lonS.isEmpty()) {
                 try { Geo.setOrigin(Double.parseDouble(latS), Double.parseDouble(lonS)); } catch (NumberFormatException ignored) {}

@@ -618,7 +618,7 @@ final class StationScreen extends Screen {
       this.text(g, str(this.state, "status"), 8, 116, -1774096);
       String stage = str(this.state, "scanStage");
       if (!stage.isEmpty()) this.text(g, "阶段：" + (stage.length() > 52 ? stage.substring(0, 52) : stage), 8, 128, -5587514);
-      this.label(g, bool(this.state, "pending") ? "录制已就绪，点击解码后写入个人图库。" : "无等待解码的扫描。", 146);
+      this.label(g, bool(this.state, "pending") ? "正在后台解码入库（如写入失败可点「解码」重试）。" : "录制完成后会自动解码写入图库（也可随时手动点解码）。", 146);
       this.label(g, fmt("极轨按 UTC 预约；当前 %.2f s/行（120 行约 %d s）。", dbl(this.state, "lineSeconds"), Math.round(dbl(this.state, "lineSeconds") * 120)), 164);
    }
 
