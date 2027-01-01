@@ -92,6 +92,14 @@ public final class Render {
         if (mode == 0) {
             return rgb(v, v, v);
         }
+        if (mode == 3) {
+            // Channel B infrared grayscale.
+            return rgb(ir, ir, ir);
+        }
+        if (mode == 4) {
+            // RGB composite: visible drives red/green, infrared drives blue (warm surfaces, cool cloud tops).
+            return rgb(v, (v + ir) / 2, ir);
+        }
         if (mode == 2) {
             // IR thermal enhancement anchored to actual ir byte distribution (ir ~40-65 warm ground/sea, ~110-150 mid cloud, ~200-245 cold tops).
             double t = ir / 255.0;

@@ -43,6 +43,8 @@ public final class Station {
     private static final Map<String,UUID> LATEST_SAVE=new HashMap<>();
     private static boolean reservationsDirty;
     private static long rrCursor;
+    private static final Map<UUID,LiveMetrics> LAST_METRICS=new HashMap<>();
+    private record LiveMetrics(int satId,double snr,double error,double hz,double doppler,int rate,int gain,long utc){}
     private record Session(ServerLevel level,Ref ref,boolean catalog){}
     private record Listen(boolean enabled,boolean speaker){}
     private record Recent(UUID owner,Ref ref,ServerLevel level,int sat,Reception.Tune tune,Images.Scan capture,String note){}
@@ -58,7 +60,7 @@ public final class Station {
     }
     static int index(WxEntity.Unit u){return Orbits.sat(u.target)==null?33591:u.target;}
     private static Reception.Tune tune(WxEntity.Unit u){return new Reception.Tune(u.hz,u.rate,u.gain,u.polar,(u.setting&1)!=0,(u.setting&2)!=0,Math.clamp(u.volume-60,0,3));}
-    public static void close(ServerPlayer p){SESSIONS.remove(p.getUUID());NEXT.remove(p.getUUID());LISTEN.remove(p.getUUID());}
+    public static void close(ServerPlayer p){SESSIONS.remove(p.getUUID());NEXT.remove(p.getUUID());LISTEN.remove(p.getUUID());LAST_METRICS.remove(p.getUUID());}
     static void start(MinecraftServer server){
         Orbits.start(server);long now=Orbits.now();
         for(var q:Reservations.load(server)){
@@ -80,7 +82,7 @@ public final class Station {
         for(var owned:List.copyOf(JOBS.values()))for(Job j:List.copyOf(owned.values()))if(j.scan!=null&&RecordingRules.canSave(j.scan.row))endJob(null,j,true,null);
         try{FILES.submit(()->{}).get(8,TimeUnit.SECONDS);}catch(Exception ignored){}
         try{saveReservations(s).get(2,TimeUnit.SECONDS);}catch(Exception ignored){}
-        Orbits.stop();SESSIONS.clear();NEXT.clear();LISTEN.clear();JOBS.clear();RECENT.clear();FAULTS.clear();FILE_BUSY.clear();Wiring.clear();LATEST_SAVE.clear();reservationsDirty=false;
+        Orbits.stop();SESSIONS.clear();NEXT.clear();LISTEN.clear();JOBS.clear();RECENT.clear();FAULTS.clear();FILE_BUSY.clear();Wiring.clear();LATEST_SAVE.clear();LAST_METRICS.clear();reservationsDirty=false;
     }
     static At current(ServerPlayer p,Session s){
         if(s==null||s.catalog||s.level!=p.level()||Vec3.atCenterOf(s.ref.pos()).distanceToSqr(p.position())>Math.pow(Math.max(4.5,p.blockInteractionRange()+1.5),2))return null;
@@ -92,18 +94,39 @@ public final class Station {
         SESSIONS.put(p.getUUID(),new Session(p.level(),a.ref(),false));state(p,a,"open");
     }
     private static String power(ServerLevel l,At a){if(a.u().failed)return "设备损坏：潜行持铁锭右键修复";if(a.u().id.equals("inline_lna"))return "由下游同轴偏置供电";if(a.u().id.equals("sdr_dongle"))return "由 USB 供电";var p=new Wiring.Budget();return p.add(l,a,a.u().model().watts())?null:p.problem;}
-    private static void list(ServerPlayer p,boolean opening){
+    private static Map<String,Object> catalogData(ServerPlayer p){
         long t=Orbits.now();var point=Orbits.observerAt(BlockPos.containing(p.position()));var rows=new ArrayList<Map<String,Object>>();
         for(var sat:Orbits.CATALOG){
-            var out=new LinkedHashMap<String,Object>();out.put("id",sat.id());out.put("name",sat.name());out.put("hz",sat.hz());out.put("mode",sat.mode());out.put("demo",sat.demo());out.put("geo",sat.geo());
-            var look=Orbits.look(sat,t,true,point);out.put("look",look);out.put("pass",sat.geo()||sat.demo()?null:Orbits.pass(sat,t,point));out.put("onAir",Orbits.transmitterOnAir(sat,t));rows.add(out);
+            var out=new LinkedHashMap<String,Object>();
+            out.put("id",sat.id());out.put("name",sat.name());out.put("hz",sat.hz());out.put("mode",sat.mode());out.put("demo",sat.demo());out.put("geo",sat.geo());
+            out.put("status",sat.status());out.put("operator",sat.operator());out.put("note",sat.note());out.put("band",Orbits.band(sat));
+            out.put("width",sat.width());out.put("polar",sat.polar());out.put("threshold",sat.threshold());out.put("eirp",sat.eirp());
+            var look=Orbits.look(sat,t,true,point);out.put("look",look);out.put("pass",sat.geo()||sat.demo()?null:Orbits.cachedPass(sat,t,point));out.put("onAir",Orbits.transmitterOnAir(sat,t));rows.add(out);
         }
-        Protocol.state(p,opening?"catalog_open":"catalog",Map.of("utc",t,"lat",point.lat(),"lon",point.lon(),"sample",false,"online",Orbits.online(),"sats",rows));
+        var m=new LinkedHashMap<String,Object>();
+        m.put("utc",t);m.put("lat",point.lat());m.put("lon",point.lon());m.put("sample",false);m.put("online",Orbits.online());m.put("source",Orbits.source());m.put("sats",rows);
+        // Hard guarantee: the catalog must fit Protocol.State's 32k-character packet cap.
+        if(Protocol.JSON.toJson(m).length()>30_000){for(var r:rows)r.remove("note");}
+        return m;
+    }
+    private static void list(ServerPlayer p,boolean opening){Protocol.state(p,opening?"catalog_open":"catalog",catalogData(p));}
+    private static void sendPasses(ServerPlayer p,int sid){
+        var sat=Orbits.sat(sid);if(sat==null)return;
+        long t=Orbits.now();var obs=Orbits.observerAt(BlockPos.containing(p.position()));
+        var rows=new ArrayList<Map<String,Object>>();
+        for(var pass:Orbits.passes(sat,t,obs,12)){
+            var q=new LinkedHashMap<String,Object>();q.put("rise",pass.rise());q.put("peak",pass.peak());q.put("set",pass.set());q.put("max",pass.max());rows.add(q);
+        }
+        var m=new LinkedHashMap<String,Object>();m.put("id",sid);m.put("name",sat.name());m.put("utc",t);m.put("geo",sat.geo());m.put("demo",sat.demo());m.put("passes",rows);
+        Protocol.state(p,"passes",m);
     }
     static void command(ServerPlayer p,Protocol.Command c){
         long tick=p.level().getGameTime();UUID id=p.getUUID();if(p.isSpectator())return;
         if(c.op().equals("close")){close(p);return;}
         long prev=NEXT.getOrDefault(id,Long.MIN_VALUE/2);if(tick>=prev&&tick-prev<2)return;NEXT.put(id,tick);
+        if(c.op().equals("sats")){if(SESSIONS.containsKey(id))Protocol.state(p,"sats",catalogData(p));return;}
+        if(c.op().equals("passes")){if(SESSIONS.containsKey(id)){try{sendPasses(p,Integer.parseInt(c.arg().trim()));}catch(NumberFormatException ignored){}}return;}
+        if(c.op().equals("refresh_orbits")){if(SESSIONS.containsKey(id)){Orbits.requestRefresh();Protocol.state(p,"notice",Map.of("msg","正在后台刷新星历（CelesTrak TLE）…"));}return;}
         if(c.op().equals("catalog")){
             if(WxParent.panel(p)){boolean opening=!SESSIONS.containsKey(id)||!SESSIONS.get(id).catalog;SESSIONS.put(id,new Session(p.level(),null,true));list(p,opening);}return;
         }
@@ -141,6 +164,7 @@ public final class Station {
         var u=a.u();var id=p.getUUID();
         switch(c.op()){
             case "sat"->{var sat=Orbits.sat(Integer.parseInt(c.arg()));if(sat!=null){u.target=sat.id();u.hz=sat.hz();u.rate=sat.width()>600_000?2_560_000:1_024_000;u.polar=sat.polar();}}
+            case "schedule_sat","record_sat"->{var sat=Orbits.sat(Integer.parseInt(c.arg().trim()));if(sat!=null){u.target=sat.id();u.hz=sat.hz();u.rate=sat.width()>600_000?2_560_000:1_024_000;u.polar=sat.polar();startJob(p,a,c.op().equals("schedule_sat"));}}
             case "frequency"->u.hz=Math.clamp(Long.parseLong(c.arg()),24_000_000L,1_800_000_000L);
             case "rate"->{int r=Integer.parseInt(c.arg());if(Arrays.stream(RATES).anyMatch(v->v==r))u.rate=r;}
             case "gain"->{int g=Integer.parseInt(c.arg());if(Arrays.stream(GAINS).anyMatch(v->v==g))u.gain=g;}
@@ -305,6 +329,7 @@ public final class Station {
                 state(p,a,"state");
             }
         }
+        if(tick%4==0) livePush(server,tick,now);
         if(tick%2==0) monitoring(server,tick,now);
     }
     private static void monitoring(MinecraftServer server,int tick,long now){
@@ -339,13 +364,57 @@ public final class Station {
         if(u.id.equals("station_pc")){
             var j=jobs(p.getUUID()).get(a.ref());var sat=Orbits.sat(j==null?index(u):j.sat);var settings=j==null?tune(u):j.tune;long now=Orbits.now();var lk=Reception.evaluate(p.level(),a,sat,Orbits.look(sat,now,true,Orbits.observerAt(a.e().getBlockPos())),settings);
             data.put("sat",sat.name());data.put("satId",sat.id());data.put("mode",sat.mode());data.put("hz",settings.hz());data.put("rate",settings.rate());data.put("gain",settings.gain());data.put("polar",settings.polar());data.put("sdr",settings.sdr());
+            data.put("satStatus",sat.status());data.put("satOperator",sat.operator());data.put("satNote",sat.note());data.put("satBand",Orbits.band(sat));
+            data.put("satGeo",sat.geo());data.put("satDemo",sat.demo());data.put("satWidth",sat.width());data.put("satThreshold",sat.threshold());
+            data.put("siteLat",Geo.latOf(a.e().getBlockPos().getZ()));data.put("siteLon",Geo.lonOf(a.e().getBlockPos().getX()));
+            data.put("orbitSource",Orbits.source());data.put("orbitOnline",Orbits.online());
+            data.put("passLines",WxConfig.passLines);data.put("rowSeconds",WxConfig.rowSeconds());data.put("geoScanSeconds",WxConfig.geoScanSeconds);data.put("preAosSeconds",WxConfig.preAosSeconds);
             data.put("snr",lk.snr());data.put("doppler",lk.doppler());data.put("nf",lk.noise());data.put("reason",lk.ok()?"可接收（游戏模拟）":lk.reason());data.put("chain",lk.lines().stream().limit(30).toList());
-            data.put("job",j==null?"":j.phase==Phase.SCHEDULED?(now<RecordingRules.preHeatStartEpoch(j.rise,WxConfig.preAosSeconds)?"预约 "+Orbits.utc(j.rise):"预约预热中 "+Orbits.utc(j.rise)+" 升起"):"录制中 "+(j.scan==null?0:j.scan.row)+"/"+(j.scan==null?WxConfig.passLines:j.scan.rows())+" 行 · 丢行 "+(j.scan==null?0:j.scan.bad));
+            int jobRows=j!=null&&j.scan!=null?j.scan.row:0,totalRows=j!=null&&j.scan!=null?j.scan.rows():0;
+            data.put("job",j==null?"":j.phase==Phase.SCHEDULED?(now<RecordingRules.preHeatStartEpoch(j.rise,WxConfig.preAosSeconds)?"预约 "+Orbits.utc(j.rise):"预约预热中 "+Orbits.utc(j.rise)+" 升起"):"录制中 "+jobRows+"/"+totalRows+" 行 · 丢行 "+(j!=null&&j.scan!=null?j.scan.bad:0));
+            data.put("jobPhase",j==null?"":j.phase.name());data.put("jobRows",jobRows);data.put("jobTotal",totalRows);
+            data.put("jobBad",j!=null&&j.scan!=null?j.scan.bad:0);
+            data.put("jobSat",j!=null?j.sat:sat.id());data.put("jobRise",j!=null?j.rise:0L);data.put("jobSet",j!=null?j.set:0L);
             data.put("scanStage",j!=null&&j.scan!=null?j.scan.lastStage:Orbits.scheduleNote(sat,now));
             data.put("lineSeconds",sat.geo()?WxConfig.geoScanSeconds/(double)WxConfig.passLines:WxConfig.rowSeconds());
+            if(j!=null&&j.scan!=null){
+                var sc=j.scan;
+                data.put("scRsCorrected",sc.rsCorrected);data.put("scRsUncorrected",sc.rsUncorrected);data.put("scSegOk",sc.segOk);data.put("scSegLost",sc.segLost);
+                data.put("lrptLock",sc.lrptLock);data.put("lrptBer",sc.lrptBer);data.put("lrptCorr",sc.lrptCorr);data.put("lrptRs",sc.lrptRs);
+                if(sc.lrptConst.length>0)data.put("lrptConst",Base64.getEncoder().encodeToString(sc.lrptConst));
+                if("state".equals(op)||"open".equals(op)){
+                    var th=Images.liveThumb(sc,64,28);
+                    if(th!=null){var tm=new LinkedHashMap<String,Object>();tm.put("w",th.w());tm.put("h",th.h());tm.put("rgb",Base64.getEncoder().encodeToString(th.rgb()));data.put("thumb",tm);}
+                }
+            }
             data.put("listen",LISTEN.getOrDefault(p.getUUID(),new Listen(false,false)));data.put("pending",RECENT.containsKey(recentKey(p.getUUID(),a.ref())));
             data.put("spectrum",Base64.getEncoder().encodeToString(Signal.sample(sat.mode(),now*113+p.level().getGameTime(),lk.snr(),lk.error(),settings.rate(),settings.gain(),j==null||j.scan==null?37:j.scan.sample).spectrum()));
+            if("state".equals(op)||"open".equals(op))LAST_METRICS.put(p.getUUID(),new LiveMetrics(sat.id(),lk.snr(),lk.error(),settings.hz(),lk.doppler(),settings.rate(),settings.gain(),now));
         }Protocol.state(p,op,data);
+    }
+
+    /** Lightweight 5 Hz update for the SatDump workbench: waterfall spectrum + live decoding stats/constellation. */
+    private static void livePush(MinecraftServer server,int tick,long now){
+        for(var en:List.copyOf(SESSIONS.entrySet())){
+            var s=en.getValue();if(s.catalog)continue;
+            var p=server.getPlayerList().getPlayer(en.getKey());if(p==null)continue;
+            var lm=LAST_METRICS.get(en.getKey());if(lm==null)continue;
+            var a=current(p,s);if(a==null||!a.u().id.equals("station_pc"))continue;
+            var sat=Orbits.sat(lm.satId());if(sat==null)continue;
+            var job=jobs(en.getKey()).get(a.ref());
+            int bits=job==null||job.scan==null?tick:job.scan.sample;
+            var spec=Signal.sample(sat.mode(),now*113+tick,lm.snr(),lm.error(),lm.rate(),lm.gain(),bits).spectrum();
+            var m=new LinkedHashMap<String,Object>();
+            m.put("spec",Base64.getEncoder().encodeToString(spec));m.put("snr",lm.snr());m.put("doppler",lm.doppler());m.put("hz",lm.hz());
+            if(job!=null&&job.scan!=null){
+                var sc=job.scan;
+                m.put("rows",sc.row);m.put("total",sc.rows());m.put("bad",sc.bad);m.put("stage",sc.lastStage);m.put("phase",job.phase.name());
+                m.put("scRsCorrected",sc.rsCorrected);m.put("scRsUncorrected",sc.rsUncorrected);m.put("scSegOk",sc.segOk);m.put("scSegLost",sc.segLost);
+                m.put("lrptLock",sc.lrptLock);m.put("lrptBer",sc.lrptBer);m.put("lrptCorr",sc.lrptCorr);m.put("lrptRs",sc.lrptRs);
+                if(sc.lrptConst.length>0)m.put("lrptConst",Base64.getEncoder().encodeToString(sc.lrptConst));
+            }
+            Protocol.state(p,"live",m);
+        }
     }
     private static void save(Recent result){
         String busyKey="save:"+result.capture.id,slotKey=recentKey(result.owner,result.ref);
@@ -422,7 +491,7 @@ public final class Station {
                         var im=image.meta();
                         if(Protocol.JSON.toJson(im).length()>ImageTransfer.MAX_META_CHARS-64){
                             String fec=im.fecInfo()!=null&&im.fecInfo().length()>600?im.fecInfo().substring(0,600):im.fecInfo();
-                            im=new Images.ImageMeta(im.id(),im.sat(),im.utc(),im.missingRows(),im.missingPixels(),im.downlink(),fec,im.width(),im.height(),im.metresPerPixelX(),im.metresPerPixelY(),im.dropped(),im.night(),im.rawLength());
+                            im=new Images.ImageMeta(im.id(),im.sat(),im.utc(),im.missingRows(),im.missingPixels(),im.downlink(),fec,im.width(),im.height(),im.metresPerPixelX(),im.metresPerPixelY(),im.dropped(),im.night(),im.rawLength(),im.georef());
                         }
                         metaJson=Protocol.JSON.toJson(im);
                     }

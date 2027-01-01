@@ -30,14 +30,18 @@ import radio.orbit.Orbit;
 /**
  * 卫星目录与星历。
  *
- * <p>目录收录 36 颗气象卫星：其中 137 MHz APT（3 颗）与 LRPT（3 颗）有解调链，其余 30 颗做跟踪与过境预报。
+ * <p>目录收录 42 颗现役/备用气象卫星（极轨 APT/LRPT/AHRPT 与静止轨道 HRIT），带运营方、任务状态与下行说明。
+ * 其中 137 MHz APT（3 颗）与 LRPT（3 颗）有完整解调链，其余做数字链跟踪、成像与过境预报。
  * 每个接收设备/玩家按自身世界坐标计算观测点，不再共享一个会被他人覆盖的全局观测点。
  *
- * <p>星历默认联网更新：向 CelesTrak 拉取 TLE 并落盘到 {@code config/hamradio-wxsat/orbits/<id>.tle}，断网用本地缓存。
- * 开关与刷新间隔在 {@code config/hamradio-wxsat/orbit.properties}；录制与停播模拟参数在 {@code realism.properties}。
+ * <p>星历默认联网更新：向 CelesTrak 拉取 TLE 并落盘到 {@code config/hamradio-wxsat/orbits/<id>.tle}，断网用本地缓存；
+ * weather 组缺失的卫星按 NORAD 编号单独补取。开关与刷新间隔在 {@code config/hamradio-wxsat/orbit.properties}。
  */
 public final class Orbits {
-    public record Sat(int id,String name,long hz,int width,String mode,String polar,double threshold,boolean geo,boolean demo,double eirp){}
+    public record Sat(int id,String name,long hz,int width,String mode,String polar,double threshold,boolean geo,boolean demo,double eirp,String status,String operator,String note){
+        public boolean operational(){return "现役".equals(status);}
+        public boolean backup(){return status!=null&&(status.startsWith("备用")||status.startsWith("在轨测试"));}
+    }
     public record Look(double az,double el,double km,double doppler,long epoch){}
 
     /**
@@ -47,54 +51,70 @@ public final class Orbits {
      * MSG（Meteosat-9/10/11，1695.15 MHz）按 WMO OSCAR 数据库为线极化（linear），保留 LINEAR。
      */
     public static final List<Sat> CATALOG=List.of(
-        // 137 MHz APT
-        new Sat(25338,"NOAA-15",137_620_000,38_000,"APT","RHCP",6,false,false,46),
-        new Sat(28654,"NOAA-18",137_912_500,38_000,"APT","RHCP",6,false,false,46),
-        new Sat(33591,"NOAA-19",137_100_000,38_000,"APT","RHCP",6,false,false,46),
-        // 137 MHz LRPT：72 ksym/s QPSK（射频带宽约 150 kHz）
-        new Sat(44387,"Meteor-M2 2",137_100_000,150_000,"LRPT","RHCP",4,false,false,50),
-        new Sat(57166,"Meteor-M2 3",137_900_000,150_000,"LRPT","RHCP",4,false,false,50),
-        new Sat(59051,"Meteor-M2 4",137_100_000,150_000,"LRPT","RHCP",4,false,false,50),
-        // 1.7 GHz / X 波段 AHRPT：仅跟踪
-        new Sat(38771,"Metop-B",1_701_300_000,4_000_000,"AHRPT","LINEAR",6,false,false,66),
-        new Sat(43689,"Metop-C",1_701_300_000,4_000_000,"AHRPT","LINEAR",6,false,false,66),
-        new Sat(65159,"Metop-SG A1",1_701_300_000,4_000_000,"AHRPT","LINEAR",6,false,false,66),
-        new Sat(43013,"NOAA-20 (JPSS-1)",1_707_000_000,4_000_000,"AHRPT","LINEAR",6,false,false,66),
-        new Sat(54234,"NOAA-21 (JPSS-2)",1_707_000_000,4_000_000,"AHRPT","LINEAR",6,false,false,66),
-        new Sat(43010,"Fengyun-3D",1_704_500_000,4_000_000,"AHRPT","LINEAR",6,false,false,66),
-        new Sat(49008,"Fengyun-3E",1_704_500_000,4_000_000,"AHRPT","LINEAR",6,false,false,66),
-        new Sat(57490,"Fengyun-3F",1_704_500_000,4_000_000,"AHRPT","LINEAR",6,false,false,66),
-        new Sat(56232,"Fengyun-3G",1_704_500_000,4_000_000,"AHRPT","LINEAR",6,false,false,66),
-        new Sat(65815,"Fengyun-3H",1_704_500_000,4_000_000,"AHRPT","LINEAR",6,false,false,66),
-        new Sat(59481,"WSF-M",7_812_000_000L,4_000_000,"AHRPT","LINEAR",6,false,false,70),
-        // L 波段 HRIT：极化按公开规格区分 RHCP 与 LINEAR
-        new Sat(60133,"GOES-19 (East)",1_694_100_000,1_205_000,"HRIT","LINEAR",5,true,false,70),
-        new Sat(51850,"GOES-18 (West)",1_694_100_000,1_205_000,"HRIT","LINEAR",5,true,false,70),
-        new Sat(41866,"GOES-16 (备用)",1_694_100_000,1_205_000,"HRIT","LINEAR",5,true,false,70),
-        new Sat(41836,"Himawari-9",1_687_100_000,1_205_000,"HRIT","RHCP",5,true,false,70),
-        new Sat(40267,"Himawari-8 (备用)",1_687_100_000,1_205_000,"HRIT","RHCP",5,true,false,70),
-        new Sat(54810,"Fengyun-4B",1_687_500_000,1_205_000,"HRIT","RHCP",5,true,false,68),
-        new Sat(41882,"Fengyun-4A (备用)",1_687_500_000,1_205_000,"HRIT","RHCP",5,true,false,68),
-        new Sat(28912,"Meteosat-9",1_695_150_000,1_205_000,"HRIT","LINEAR",5,true,false,68),
-        new Sat(38552,"Meteosat-10",1_695_150_000,1_205_000,"HRIT","LINEAR",5,true,false,68),
-        new Sat(40732,"Meteosat-11",1_695_150_000,1_205_000,"HRIT","LINEAR",5,true,false,68),
-        new Sat(54743,"Meteosat-12 (MTG-I1)",1_695_150_000,1_205_000,"HRIT","LINEAR",5,true,false,70),
-        new Sat(55506,"Elektro-L 4",1_691_000_000,1_205_000,"HRIT","RHCP",5,true,false,66),
-        new Sat(44903,"Elektro-L 3 (备用)",1_691_000_000,1_205_000,"HRIT","RHCP",5,true,false,66),
-        new Sat(43823,"GK-2A",1_695_400_000,1_205_000,"HRIT","RHCP",5,true,false,66),
-        new Sat(39216,"INSAT-3D",1_692_500_000,1_205_000,"HRIT","LINEAR",5,true,false,64),
-        new Sat(41752,"INSAT-3DR",1_692_500_000,1_205_000,"HRIT","LINEAR",5,true,false,64),
-        new Sat(58990,"INSAT-3DS",1_692_500_000,1_205_000,"HRIT","LINEAR",5,true,false,64),
-        new Sat(47719,"Arktika-M 1",1_692_000_000,1_205_000,"HRIT","LINEAR",5,true,false,62),
-        new Sat(58584,"Arktika-M 2",1_692_000_000,1_205_000,"HRIT","LINEAR",5,true,false,62));
+        // 137 MHz APT（NOAA POES）
+        new Sat(25338,"NOAA-15",137_620_000,38_000,"APT","RHCP",6,false,false,46,"现役","NOAA","137 MHz · APT · 2400 Hz 副载波 · 双通道模拟扫描"),
+        new Sat(28654,"NOAA-18",137_912_500,38_000,"APT","RHCP",6,false,false,46,"现役","NOAA","137 MHz · APT · 2400 Hz 副载波 · 双通道模拟扫描"),
+        new Sat(33591,"NOAA-19",137_100_000,38_000,"APT","RHCP",6,false,false,46,"现役","NOAA","137 MHz · APT · 2400 Hz 副载波 · 双通道模拟扫描"),
+        // 137 MHz LRPT：OQPSK 72 ksym/s（射频带宽约 150 kHz）
+        new Sat(44387,"Meteor-M2 2",137_100_000,150_000,"LRPT","RHCP",4,false,false,50,"现役","Roscosmos","137 MHz · LRPT · OQPSK 72 ksym/s · CCSDS RS(255,223)"),
+        new Sat(57166,"Meteor-M2 3",137_900_000,150_000,"LRPT","RHCP",4,false,false,50,"现役","Roscosmos","137 MHz · LRPT · OQPSK 72 ksym/s · CCSDS RS(255,223)"),
+        new Sat(59051,"Meteor-M2 4",137_100_000,150_000,"LRPT","RHCP",4,false,false,50,"现役","Roscosmos","137 MHz · LRPT · OQPSK 72 ksym/s · CCSDS RS(255,223)"),
+        // 1.7 GHz / X 波段 AHRPT（极轨高码率 CCSDS 下行）
+        new Sat(38771,"Metop-B",1_701_300_000,4_000_000,"AHRPT","LINEAR",6,false,false,66,"现役","EUMETSAT","L 波段 1.7 GHz · AHRPT · CCSDS 4 MHz"),
+        new Sat(43689,"Metop-C",1_701_300_000,4_000_000,"AHRPT","LINEAR",6,false,false,66,"现役","EUMETSAT","L 波段 1.7 GHz · AHRPT · CCSDS 4 MHz"),
+        new Sat(65159,"Metop-SG A1",1_701_300_000,4_000_000,"AHRPT","LINEAR",6,false,false,66,"在轨测试","EUMETSAT","L 波段 1.7 GHz · AHRPT · METimage 多光谱成像"),
+        new Sat(43013,"NOAA-20 (JPSS-1)",1_707_000_000,4_000_000,"AHRPT","LINEAR",6,false,false,66,"现役","NOAA","L 波段 1.7 GHz · AHRPT · VIIRS 多光谱扫描"),
+        new Sat(54234,"NOAA-21 (JPSS-2)",1_707_000_000,4_000_000,"AHRPT","LINEAR",6,false,false,66,"现役","NOAA","L 波段 1.7 GHz · AHRPT · VIIRS 多光谱扫描"),
+        new Sat(43010,"Fengyun-3D",1_704_500_000,4_000_000,"AHRPT","LINEAR",6,false,false,66,"现役","CMA","L 波段 1.7 GHz · AHRPT · MERSI-II 多光谱成像"),
+        new Sat(49008,"Fengyun-3E",1_704_500_000,4_000_000,"AHRPT","LINEAR",6,false,false,66,"现役","CMA","L 波段 1.7 GHz · AHRPT · 晨昏轨道 MERSI-LL"),
+        new Sat(57490,"Fengyun-3F",1_704_500_000,4_000_000,"AHRPT","LINEAR",6,false,false,66,"现役","CMA","L 波段 1.7 GHz · AHRPT · MERSI-III 多光谱成像"),
+        new Sat(56232,"Fengyun-3G",1_704_500_000,4_000_000,"AHRPT","LINEAR",6,false,false,66,"现役","CMA","L 波段 1.7 GHz · AHRPT · 倾斜轨道降水测量"),
+        new Sat(65815,"Fengyun-3H",1_704_500_000,4_000_000,"AHRPT","LINEAR",6,false,false,66,"现役","CMA","L 波段 1.7 GHz · AHRPT · MERSI-III 多光谱成像"),
+        new Sat(59481,"WSF-M",7_812_000_000L,4_000_000,"AHRPT","LINEAR",6,false,false,70,"现役","USSF","X 波段 7.8 GHz · AHRPT · 微波成像仪"),
+        // L 波段 HRIT（静止轨道）：极化按公开规格区分 RHCP 与 LINEAR
+        new Sat(60133,"GOES-19 (East)",1_694_100_000,1_205_000,"HRIT","LINEAR",5,true,false,70,"现役","NOAA","75.2°W · L 波段 HRIT · ABI 16 通道全圆盘"),
+        new Sat(51850,"GOES-18 (West)",1_694_100_000,1_205_000,"HRIT","LINEAR",5,true,false,70,"现役","NOAA","137.0°W · L 波段 HRIT · ABI 16 通道全圆盘"),
+        new Sat(41866,"GOES-16 (备用)",1_694_100_000,1_205_000,"HRIT","LINEAR",5,true,false,70,"备用","NOAA","104.7°W · 在轨备份（GOES-Backup）"),
+        new Sat(41836,"Himawari-9",1_687_100_000,1_205_000,"HRIT","RHCP",5,true,false,70,"现役","JMA","140.7°E · L 波段 HRIT · AHI 16 通道全圆盘"),
+        new Sat(40267,"Himawari-8 (备用)",1_687_100_000,1_205_000,"HRIT","RHCP",5,true,false,70,"备用","JMA","140.7°E · 在轨待命备份"),
+        new Sat(48808,"Fengyun-4B",1_687_500_000,1_205_000,"HRIT","RHCP",5,true,false,68,"现役","CMA","105°E · L 波段 HRIT · AGRI/GHI 快速成像"),
+        new Sat(41882,"Fengyun-4A (备用)",1_687_500_000,1_205_000,"HRIT","RHCP",5,true,false,68,"备用","CMA","86.5°E · 在轨备份"),
+        new Sat(67246,"Fengyun-4C",1_687_500_000,1_205_000,"HRIT","RHCP",5,true,false,68,"在轨测试","CMA","133°E · AGRI 500 m 真彩 / 250 m 全色 · 在轨测试"),
+        new Sat(43491,"Fengyun-2H",1_687_500_000,1_205_000,"HRIT","RHCP",5,true,false,64,"现役","CMA","79°E · 区域静止气象观测"),
+        new Sat(28912,"Meteosat-9 (MSG-2)",1_695_150_000,1_205_000,"HRIT","LINEAR",5,true,false,68,"现役","EUMETSAT","45.5°E · 印度洋通道（IOD）"),
+        new Sat(38552,"Meteosat-10 (MSG-3)",1_695_150_000,1_205_000,"HRIT","LINEAR",5,true,false,68,"现役","EUMETSAT","0° 服务备份 · SEVIRI 全圆盘"),
+        new Sat(40732,"Meteosat-11 (MSG-4)",1_695_150_000,1_205_000,"HRIT","LINEAR",5,true,false,68,"现役","EUMETSAT","0° 欧洲/非洲 5 分钟快速扫描"),
+        new Sat(54743,"Meteosat-12 (MTG-I1)",1_695_150_000,1_205_000,"HRIT","LINEAR",5,true,false,70,"现役","EUMETSAT","0° · MTG 主业务星 · FCI 全圆盘 10 分钟"),
+        new Sat(64723,"Meteosat-13 (MTG-S1)",1_695_150_000,1_205_000,"HRIT","LINEAR",5,true,false,70,"在轨测试","EUMETSAT","0° · MTG 红外探测星（IRS 大气垂直探测）"),
+        new Sat(100530,"Meteosat-14 (MTG-I2)",1_695_150_000,1_205_000,"HRIT","LINEAR",5,true,false,70,"在轨测试","EUMETSAT","0° · MTG-I2 快速成像（待入役命名）"),
+        new Sat(55506,"Elektro-L 4",1_691_000_000,1_205_000,"HRIT","RHCP",5,true,false,66,"现役","Roscosmos","14.5°W · L 波段 HRIT · MSU-GS 全圆盘"),
+        new Sat(44903,"Elektro-L 3 (备用)",1_691_000_000,1_205_000,"HRIT","RHCP",5,true,false,66,"备用","Roscosmos","76°E · 在轨备份"),
+        new Sat(41105,"Elektro-L 2 (备用)",1_691_000_000,1_205_000,"HRIT","RHCP",5,true,false,66,"备用","Roscosmos","14.5°W · 在轨备份（倾斜轨道）"),
+        new Sat(67756,"Elektro-L 5",1_691_000_000,1_205_000,"HRIT","RHCP",5,true,false,66,"在轨测试","Roscosmos","14.5°W · 2026 年发射 · 在轨测试"),
+        new Sat(43823,"GK-2A",1_695_400_000,1_205_000,"HRIT","RHCP",5,true,false,66,"现役","KMA","128.2°E · L 波段 HRIT · AMI 16 通道"),
+        new Sat(39216,"INSAT-3D",1_692_500_000,1_205_000,"HRIT","LINEAR",5,true,false,64,"备用","ISRO","82°E · 在轨备份"),
+        new Sat(41752,"INSAT-3DR",1_692_500_000,1_205_000,"HRIT","LINEAR",5,true,false,64,"现役","ISRO","74°E · 成像仪/探测仪 全圆盘"),
+        new Sat(58990,"INSAT-3DS",1_692_500_000,1_205_000,"HRIT","LINEAR",5,true,false,64,"现役","ISRO","82°E · 成像仪/探测仪/数据中继"),
+        new Sat(47719,"Arktika-M 1",1_692_000_000,1_205_000,"HRIT","LINEAR",5,true,false,62,"现役","Roscosmos","北极高椭圆轨道 · MSU-GS 北极覆盖"),
+        new Sat(58584,"Arktika-M 2",1_692_000_000,1_205_000,"HRIT","LINEAR",5,true,false,62,"现役","Roscosmos","北极高椭圆轨道 · MSU-GS 北极覆盖"));
 
     public static Sat sat(int id){for(var s:CATALOG)if(s.id==id)return s;return null;}
+
+    /** Downlink waveband label for UI grouping (VHF/L/X). */
+    public static String band(Sat s){
+        if(s==null)return "";
+        if(s.hz<200_000_000L)return "VHF 137 MHz";
+        if(s.hz<3_000_000_000L)return "L 波段 1.7 GHz";
+        return "X 波段 7.8 GHz";
+    }
     static Path config(){return FabricLoader.getInstance().getConfigDir().resolve("hamradio-wxsat");}
-    record Entry(Orbit orbit,Orbit.Observer observer,List<Orbit.Pass> passes){}
+    record Entry(Orbit orbit,Orbit.Observer observer){}
     private record PassCache(long bucket,Orbit.Observer point,List<Orbit.Pass> passes){}
 
     private static volatile Map<Integer,Entry> data=Map.of();
     private static final Map<String,PassCache> PASS_CACHE=new ConcurrentHashMap<>();
+    private static final Set<String> PASS_PENDING=ConcurrentHashMap.newKeySet();
+    private static final ExecutorService PASS_EXEC=Executors.newSingleThreadExecutor(r->{var t=new Thread(r,"wxsat-passes");t.setDaemon(true);return t;});
     private static volatile Map<Integer,Entry> cacheDataRef=Map.of();
     private static volatile ScheduledExecutorService worker;
     private static volatile boolean online=true;
@@ -129,7 +149,7 @@ public final class Orbits {
         },0,intervalMin,TimeUnit.MINUTES);
     }
 
-    static void stop(){var e=worker;worker=null;if(e!=null)e.shutdownNow();data=Map.of();cacheDataRef=data;PASS_CACHE.clear();}
+    static void stop(){var e=worker;worker=null;if(e!=null)e.shutdownNow();data=Map.of();cacheDataRef=data;PASS_CACHE.clear();PASS_PENDING.clear();}
 
     static void refresh(ScheduledExecutorService owner) throws Exception {
         Path dir=config();Files.createDirectories(dir);
@@ -163,7 +183,7 @@ public final class Orbits {
             if(o==null){
                 try{if(Files.size(f)<=8192){var local=firstPair(Files.readString(f));if(local!=null)o=build(local,s.id,now);}}catch(Exception ignored){}
             }
-            if(o!=null)result.put(s.id,new Entry(o,observer,s.geo?List.of():o.passes(now,observer)));
+            if(o!=null)result.put(s.id,new Entry(o,observer));
         }
         source=hits>0?("CelesTrak "+group+" 组，命中 "+hits+" 颗"):"本地缓存";
         if(worker==owner){data=Map.copyOf(result);PASS_CACHE.clear();}
@@ -176,7 +196,7 @@ public final class Orbits {
     private static Map<Integer,String[]> fetchGroup(String group,Path tleDir){
         try{
             String url="https://celestrak.org/NORAD/elements/gp.php?GROUP="+URLEncoder.encode(group,StandardCharsets.UTF_8)+"&FORMAT=TLE";
-            var req=HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(12)).header("User-Agent","HamRadio-wxsat/1.3.6").build();
+            var req=HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(12)).header("User-Agent","HamRadio-wxsat/1.4.2").build();
             var res=HTTP.send(req,HttpResponse.BodyHandlers.ofString(StandardCharsets.US_ASCII));
             if(res.statusCode()!=200)return Map.of();
             String body=res.body();
@@ -196,7 +216,7 @@ public final class Orbits {
     private static String[] fetchOne(int id){
         try{
             var req=HttpRequest.newBuilder(URI.create("https://celestrak.org/NORAD/elements/gp.php?CATNR="+id+"&FORMAT=TLE"))
-                .timeout(Duration.ofSeconds(8)).header("User-Agent","HamRadio-wxsat/1.3.6").build();
+                .timeout(Duration.ofSeconds(8)).header("User-Agent","HamRadio-wxsat/1.4.2").build();
             var res=HTTP.send(req,HttpResponse.BodyHandlers.ofString(StandardCharsets.US_ASCII));
             if(res.statusCode()!=200)return null;
             return firstPair(res.body());
@@ -243,18 +263,85 @@ public final class Orbits {
         return new Look(l.az(),l.el(),l.range(),a==null||b==null?0:-(b.range()-a.range())*500*hz/299_792_458.0,orbit.epoch());
     }
 
+    private static String passKey(Sat s,long t,Orbit.Observer obs){
+        long bucket=(t/(6*3600L))*6*3600L;
+        return s.id+"|"+Math.round(obs.lat()*50)+"|"+Math.round(obs.lon()*50)+"|"+Math.round(obs.km()*20)+"|"+bucket;
+    }
+    private static PassCache cachedPassList(Sat s,long t,Orbit.Observer obs,boolean schedule){
+        if(s==null)return null;
+        var e=data.get(s.id);
+        if(e==null||!e.orbit.fresh(t)||obs==null||s.geo()||s.demo())return null;
+        if(cacheDataRef!=data){PASS_CACHE.clear();cacheDataRef=data;}
+        if(PASS_CACHE.size()>256){long cur=(t/(6*3600L))*6*3600L;PASS_CACHE.entrySet().removeIf(k->k.getValue().bucket()<cur);}
+        String key=passKey(s,t,obs);
+        PassCache pc=PASS_CACHE.get(key);
+        if(pc!=null)return pc;
+        if(schedule)schedulePass(s.id,obs,t,key);
+        return null;
+    }
+    /** Computes a satellite's pass list off the server thread and fills PASS_CACHE; duplicate requests coalesce. */
+    private static void schedulePass(int sid,Orbit.Observer obs,long t,String key){
+        var w=worker;
+        if(w==null||!PASS_PENDING.add(key))return;
+        try{
+            PASS_EXEC.execute(()->{
+                try{
+                    if(worker==null)return;
+                    var e=data.get(sid);
+                    if(e==null||!e.orbit.fresh(now()))return;
+                    long bucket=(t/(6*3600L))*6*3600L;
+                    var list=e.orbit.passes(bucket,obs);
+                    if(worker!=null&&cacheDataRef==data)PASS_CACHE.put(key,new PassCache(bucket,obs,list));
+                }catch(RuntimeException ignored){
+                }finally{PASS_PENDING.remove(key);}
+            });
+        }catch(RuntimeException ex){PASS_PENDING.remove(key);}
+    }
+    /** Non-blocking first pass for catalog rows: cache hit, else schedule background work and return null. */
+    static Orbit.Pass cachedPass(Sat s,long t,Orbit.Observer obs){
+        PassCache pc=cachedPassList(s,t,obs,true);
+        if(pc==null)return null;
+        for(var p:pc.passes())if(p.set()>t)return p;
+        return null;
+    }
+    /** Next passes for scheduler UI (active LEO satellites only), served from the same 6-hour bucket cache as pass(). */
+    public static List<Orbit.Pass> passes(Sat s,long t,Orbit.Observer obs,int max){
+        if(s==null||s.geo()||s.demo()||obs==null||max<=0)return List.of();
+        if(cacheDataRef!=data){PASS_CACHE.clear();cacheDataRef=data;}
+        PassCache pc=cachedPassList(s,t,obs,false);
+        if(pc==null){
+            // Scheduling UI expects a ready list: compute one satellite synchronously (tens of ms on first open).
+            var e=data.get(s.id);
+            if(e==null||!e.orbit.fresh(t))return List.of();
+            long bucket=(t/(6*3600L))*6*3600L;
+            String key=passKey(s,t,obs);
+            pc=PASS_CACHE.computeIfAbsent(key,k->new PassCache(bucket,obs,e.orbit.passes(bucket,obs)));
+        }
+        var out=new ArrayList<Orbit.Pass>();
+        for(var p:pc.passes()){if(p.set()>t){out.add(p);if(out.size()>=max)break;}}
+        return out;
+    }
+
+    /** Triggers an asynchronous TLE refresh without blocking the server tick. */
+    static void requestRefresh(){
+        var w=worker;
+        if(w==null)return;
+        try{w.execute(()->{try{refresh((ScheduledExecutorService)w);}catch(Exception ignored){}});}catch(Exception ignored){}
+    }
+
     static Orbit.Pass pass(Sat s,long t){return pass(s,t,origin);}
     static Orbit.Pass pass(Sat s,long t,Orbit.Observer obs){
-        var e=data.get(s.id);
-        if(e==null||!e.orbit.fresh(t)||obs==null)return null;
-        long bucket=(t/(6*3600L))*6*3600L;
-        String key=s.id+"|"+Math.round(obs.lat()*50)+"|"+Math.round(obs.lon()*50)+"|"+Math.round(obs.km()*20)+"|"+bucket;
-        if(cacheDataRef!=data){PASS_CACHE.clear();cacheDataRef=data;}
-        PassCache pc=PASS_CACHE.computeIfAbsent(key,k->{
-            var list=e.orbit.passes(bucket,obs);
-            return new PassCache(bucket,obs,list);
-        });
-        return pc.passes().stream().filter(p->p.set()>t).findFirst().orElse(null);
+        if(s==null)return null;
+        PassCache pc=cachedPassList(s,t,obs,false);
+        if(pc==null){
+            var e=data.get(s.id);
+            if(s==null||e==null||!e.orbit.fresh(t)||obs==null||s.geo()||s.demo())return null;
+            long bucket=(t/(6*3600L))*6*3600L;
+            String key=passKey(s,t,obs);
+            pc=PASS_CACHE.computeIfAbsent(key,k->new PassCache(bucket,obs,e.orbit.passes(bucket,obs)));
+        }
+        for(var p:pc.passes())if(p.set()>t)return p;
+        return null;
     }
 
     /** Sub-satellite point {latDeg, lonDeg, altKm} from SGP4 ECI position rotated into ECEF with GMST. */

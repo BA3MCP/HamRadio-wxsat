@@ -112,10 +112,29 @@ public final class OfflineChecks {
         t(Geo.bearing(40,116,41,116)<1e-6&&Math.abs(Geo.bearing(40,116,40,117)-90)<1,"great-circle bearing north/east");
         var obsA=Orbits.observerAt(new BlockPos(0,64,0));var obsB=Orbits.observerAt(new BlockPos(20_000,120,10_000));
         t(obsA.lat()!=obsB.lat()&&obsA.lon()!=obsB.lon()&&obsB.km()>.1,"per-device observers are independent");
-        same(Orbits.CATALOG.size(),36);
+        same(Orbits.CATALOG.size(),42);
+        var ids=new java.util.HashSet<Integer>();boolean metaOk=true;
+        for(var s0:Orbits.CATALOG){if(!ids.add(s0.id()))metaOk=false;if(s0.status()==null||s0.status().isEmpty()||s0.operator()==null||s0.operator().isEmpty()||s0.note()==null||s0.note().isEmpty())metaOk=false;}
+        t(metaOk,"42-satellite catalog has unique NORAD ids and status/operator/note metadata");
+        t(Orbits.sat(48808)!=null&&"Fengyun-4B".equals(Orbits.sat(48808).name()),"FY-4B uses corrected NORAD 48808");
+        t(Orbits.sat(67246)!=null&&Orbits.sat(67756)!=null&&Orbits.sat(43491)!=null&&Orbits.sat(64723)!=null&&Orbits.sat(100530)!=null&&Orbits.sat(41105)!=null,"new FY-4C/FY-2H/Elektro-L 5/2/MTG entries present");
+        t("VHF 137 MHz".equals(Orbits.band(Orbits.sat(25338)))&&"L 波段 1.7 GHz".equals(Orbits.band(Orbits.sat(60133)))&&"X 波段 7.8 GHz".equals(Orbits.band(Orbits.sat(59481))),"waveband labels");
         same(Orbits.sat(41836).polar(),"RHCP");same(Orbits.sat(60133).polar(),"LINEAR");same(Orbits.sat(40732).polar(),"LINEAR");
         same(Orbits.sat(43823).hz(),1_695_400_000L);same(Orbits.sat(43823).polar(),"RHCP");
         WxConfig.realisticSchedule=false;t(Orbits.transmitterOnAir(Orbits.sat(25338),1_700_000_000L),"off-air schedule disabled by default");
+        var rows=new ArrayList<Map<String,Object>>();
+        for(var sat:Orbits.CATALOG){
+            var m=new LinkedHashMap<String,Object>();
+            m.put("id",sat.id());m.put("name",sat.name());m.put("hz",sat.hz());m.put("mode",sat.mode());m.put("demo",sat.demo());m.put("geo",sat.geo());
+            m.put("status",sat.status());m.put("operator",sat.operator());m.put("note",sat.note());m.put("band",Orbits.band(sat));
+            m.put("width",sat.width());m.put("polar",sat.polar());m.put("threshold",sat.threshold());m.put("eirp",sat.eirp());
+            m.put("look",new Orbits.Look(359.99,-89.99,35786.0,-123456.7,1767225600L));
+            m.put("pass",(!sat.geo()&&!sat.demo())?new radio.orbit.Orbit.Pass(1767225600L,1767225900L,1767226200L,89.9):null);
+            m.put("onAir",true);rows.add(m);
+        }
+        var catMap=new LinkedHashMap<String,Object>();catMap.put("utc",1767225600L);catMap.put("lat",23.1291);catMap.put("lon",113.2644);catMap.put("sample",false);catMap.put("online",true);catMap.put("source","CelesTrak weather 组，命中 42 颗");catMap.put("sats",rows);
+        int catLen=Protocol.JSON.toJson(catMap).length();
+        t(catLen<31000,"full 42-satellite catalog payload fits 32k state limit: chars="+catLen);
         byte[] sGa=new byte[Apt.VIDEO],sGb=new byte[Apt.VIDEO];for(int k=0;k<Apt.VIDEO;k++){sGa[k]=(byte)(k*255/(Apt.VIDEO-1));sGb[k]=(byte)(255-k*255/(Apt.VIDEO-1));}
         var base=Apt.modulate(Apt.line(sGa,sGb,"2","4",0),1,30,new SplittableRandom(11));float[] shifted=new float[base.length];
         for(int i=0;i<base.length;i++)shifted[(i+8)%base.length]=base[i];
@@ -126,13 +145,17 @@ public final class OfflineChecks {
         t(cleanLrpt.rowLocked()&&cleanLrpt.uncorrectableUnits()==0,"LRPT clean lock at high margin");
         t(!lostLrpt.rowLocked(),"LRPT loses lock below Viterbi cliff");
         byte[] burstVa=va.clone(),burstVb=vb.clone(),burstVm=vm.clone();
-        var burstLrpt=DigitalLink.lrptRow(burstVa,burstVb,burstVm,4.8,4,12345,Apt.VIDEO);
-        t(burstLrpt.uncorrectableUnits()>0&&burstLrpt.rowLocked(),"LRPT marginal burst produces RS uncorrectable blocks without dropping whole row");
+        var burstLrpt=DigitalLink.lrptRow(burstVa,burstVb,burstVm,4.8,4,0,Apt.VIDEO);
+        t(burstLrpt.uncorrectableUnits()>0&&burstLrpt.rowLocked()&&burstLrpt.constellation().length>0,"LRPT marginal burst produces real RS uncorrectable codeword without dropping whole row");
+        var correctedLrpt=DigitalLink.lrptRow(va.clone(),vb.clone(),vm.clone(),4.8,4,12345,Apt.VIDEO);
+        t(correctedLrpt.rowLocked()&&correctedLrpt.rsCorrected()>0,"LRPT marginal run reports real RS corrected symbol count");
         byte[] hVa=va.clone(),hVb=vb.clone(),hVm=vm.clone();
         var cleanHrit=DigitalLink.hritRow(hVa,hVb,hVm,20,5,7,Apt.VIDEO);t(cleanHrit.rowLocked()&&cleanHrit.uncorrectableUnits()==0,"HRIT clean segment pass");
         byte[] hLostVa=va.clone(),hLostVb=vb.clone(),hLostVm=vm.clone();
-        var lostHrit=DigitalLink.hritRow(hLostVa,hLostVb,hLostVm,5.4,5,3,Apt.VIDEO);
+        var lostHrit=DigitalLink.hritRow(hLostVa,hLostVb,hLostVm,5.4,5,7,Apt.VIDEO);
         t(lostHrit.uncorrectableUnits()>0,"HRIT marginal link drops CCSDS segments");
+        var ahrptClean=DigitalLink.ahrptRow(va.clone(),vb.clone(),vm.clone(),20,6,7,Apt.VIDEO);
+        t(ahrptClean.rowLocked()&&ahrptClean.uncorrectableUnits()==0,"AHRPT QPSK CCSDS clean lock");
         var peer=new WxEntity.Ref(BlockPos.ZERO,0,UUID.randomUUID());
         t(Wiring.loss(new WxEntity.Link(peer,0,"coax_lowloss",10,0),1700)<Wiring.loss(new WxEntity.Link(peer,0,"coax",10,0),1700),"low-loss coax beats standard coax at L band");
         t(Reception.estimatedSwr(MODELS.get("dish_fixed"),1694_100_000L)>=1.0,"SWR estimate never below 1:1");
@@ -204,6 +227,102 @@ public final class OfflineChecks {
         double meanA=0,meanB=0;
         for(int k=0;k<Apt.VIDEO;k++){meanA+=Math.abs(Byte.toUnsignedInt(rx.a()[k])-Byte.toUnsignedInt(va[k]));meanB+=Math.abs(Byte.toUnsignedInt(rx.b()[k])-Byte.toUnsignedInt(vb[k]));}
         t(meanA/Apt.VIDEO<=4&&meanB/Apt.VIDEO<=4,"both video channels recovered within noise at 34 dB: "+meanA/Apt.VIDEO+"/"+meanB/Apt.VIDEO);
+    }
+    static void lrptLink(){
+        // CCSDS TM randomizer known sequence (seed 0xFF).
+        byte[] pn=new byte[8]; LrptLink.ccsdsRandomize(pn,0,8);
+        byte[] expect={(byte)0xFF,0x48,0x0E,(byte)0xC0,(byte)0x9A,0x0D,0x70,(byte)0xBC};
+        t(Arrays.equals(pn,expect),"CCSDS randomizer sequence FF 48 0E C0 9A 0D 70 BC");
+        // RS(255,223): systematic encode + real correction up to 16 symbols, uncorrectable at 17.
+        byte[] msg=new byte[223]; for(int i=0;i<223;i++)msg[i]=(byte)((i*37+11)&255);
+        byte[] cw=new byte[255]; LrptLink.rsEncode(msg,0,cw,0);
+        byte[] clean=cw.clone(); same(LrptLink.rsDecode(clean,0),0); t(Arrays.equals(clean,cw),"RS clean decode leaves codeword unchanged");
+        for(int nerr:new int[]{1,8,16}){
+            byte[] x=cw.clone(); var rnd=new SplittableRandom(nerr); var used=new java.util.HashSet<Integer>(); while(used.size()<nerr)used.add(rnd.nextInt(255));
+            for(int p:used)x[p]^=(byte)(1+rnd.nextInt(255));
+            same(LrptLink.rsDecode(x,0),nerr); t(Arrays.equals(x,cw),"RS corrects "+nerr+" symbol errors");
+        }
+        byte[] bad=cw.clone(); var rnd=new SplittableRandom(99); var used=new java.util.HashSet<Integer>(); while(used.size()<17)used.add(rnd.nextInt(255));
+        for(int p:used)bad[p]^=(byte)(1+rnd.nextInt(255));
+        same(LrptLink.rsDecode(bad,0),-1);
+        // Real RRC/OQPSK/BPSK/QPSK waveform loopback + digital cliff.
+        byte[] payload=new byte[892]; new SplittableRandom(3).nextBytes(payload);
+        for(var mod:LrptLink.Mod.values()){
+            var r=LrptLink.runFrame(payload,44,4,7L,mod);
+            t(r.locked()&&r.payload()!=null&&Arrays.equals(r.payload(),payload),"real "+mod+" waveform CCSDS loopback payload identical");
+            same(r.rsErrors().length,4); same(r.constellation().length,128);
+            t(r.corrMetric()>63.5&&r.ber()<=0.0001,"high SNR "+mod+" correlator locked 64 and near-zero BER");
+            var low=LrptLink.runFrame(payload,-10,4,7L,mod);
+            t(!low.locked()&&low.payload()==null,"-10 dB margin "+mod+" fails ASM frame sync");
+        }
+        var marginal=LrptLink.runFrame(payload,4.8,4,12345L,LrptLink.Mod.BPSK);
+        t(marginal.locked()&&marginal.payload()==null&&Arrays.stream(marginal.rsErrors()).anyMatch(e->e<0),"BPSK marginal 4.8 dB enters RS cliff (locked, uncorrectable codeword)");
+        same(LrptLink.rowPayload(new byte[909],new byte[909],new byte[909],909).length,892);
+        byte[] a=new byte[909],b=new byte[909],c=new byte[909]; Arrays.fill(a,(byte)60); Arrays.fill(b,(byte)120); Arrays.fill(c,(byte)4);
+        var good=LrptLink.decodeRow(a,b,c,20,6,9,909,LrptLink.Mod.QPSK);
+        t(good.locked()&&good.uncorrectable()==0&&good.unitsOk()==4,"AHRPT QPSK clean frame");
+        var lost=LrptLink.decodeRow(a,b,c,-12,6,9,909,LrptLink.Mod.QPSK);
+        t(!lost.locked()&&lost.unitsOk()==0,"AHRPT QPSK loses sync at low SNR");
+        // Scan wiring: LRPT/HRIT rows populate real chain stats/constellation for the decoder panel.
+        var lrptScan=new Images.Scan(BlockPos.ZERO,1_700_000_000L,"LRPT",0.5,false,null,4,23.1,113.3,10);
+        var hritScan=new Images.Scan(BlockPos.ZERO,1_700_000_000L,"HRIT",0.5,false,null,5,23.1,113.3,10);
+        for(int k=0;k<Apt.VIDEO;k++){
+            lrptScan.a[0][k]=(byte)(k%200);lrptScan.b[0][k]=(byte)(255-k%200);lrptScan.m[0][k]=4;
+            hritScan.a[0][k]=(byte)(k%200);hritScan.b[0][k]=(byte)(255-k%200);hritScan.m[0][k]=4;
+        }
+        lrptScan.row=0;lrptScan.decodeRow(20.0,1_700_000_000L);
+        t(lrptScan.ok[0]&&lrptScan.lrptLock&&lrptScan.lrptConst.length==128&&lrptScan.lrptRs.length==4,"LRPT scan row populates real stats and constellation");
+        t(lrptScan.lrptBer>=0&&lrptScan.lrptBer<1&&lrptScan.lrptCorr>60,"LRPT scan row BER/correlator recorded");
+        hritScan.row=0;hritScan.decodeRow(22.0,1_700_000_000L);
+        t(hritScan.ok[0]&&hritScan.segOk+hritScan.segLost==4&&hritScan.lrptConst.length==128&&hritScan.lrptCorr>60,"HRIT BPSK scan row populates segment stats and constellation");
+    }
+    static void georefProjection(){
+        // Georef bilinear forward/inverse + dateline wrap.
+        var g=new Georef(30,110,30,120,25,110,25,120);
+        t(g.valid(),"georef valid");
+        double[] c=g.latLon(0.5,0.5); t(Math.abs(c[0]-27.5)<1e-9&&Math.abs(c[1]-115)<1e-9,"georef bilinear center");
+        double[] uv=g.uv(27.5,115); t(uv!=null&&Math.abs(uv[0]-0.5)<1e-6&&Math.abs(uv[1]-0.5)<1e-6,"georef inverse center");
+        t(g.uv(40,115)==null&&g.uv(27.5,130)==null,"georef rejects points outside swath");
+        var dl=new Georef(10,179,10,-179,8,179,8,-179);
+        double[] mid=dl.latLon(0.5,0.5); t(Math.abs(Math.abs(mid[1])-180)<1e-6&&Math.abs(mid[0]-9)<1e-6,"georef handles dateline crossing");
+        double[] uvd=dl.uv(9,180); t(uvd!=null&&Math.abs(uvd[0]-0.5)<1e-6&&Math.abs(uvd[1]-0.5)<1e-6,"georef inverse across dateline");
+        t(!new Georef(0,0,0,0,0,0,0,0).valid(),"zero georef invalid");
+        // Projection round-trips for all 4 kinds.
+        double[] bounds={20,34,105,128};
+        for(var kind:MapProjection.Kind.values()){
+            var view=MapProjection.view(kind,bounds);
+            for(double[] pt:new double[][]{{27,116},{22,108},{33,124}}){
+                double[] uv2=view.project(pt[0],pt[1]); t(uv2!=null,"project "+kind+" not null");
+                double[] back=view.unproject(uv2[0],uv2[1]);
+                t(back!=null&&Math.abs(back[0]-pt[0])<1e-5&&Math.abs(Math.IEEEremainder(back[1]-pt[1],360))<1e-5,"projection roundtrip "+kind+" "+pt[0]+","+pt[1]);
+            }
+        }
+        var south=MapProjection.view(MapProjection.Kind.STEREO,new double[]{-38,-20,110,135});
+        double[] uvS=south.project(-30,122); double[] backS=south.unproject(uvS[0],uvS[1]);
+        t(Math.abs(backS[0]+30)<1e-5&&Math.abs(backS[1]-122)<1e-5,"southern hemisphere polar stereographic roundtrip");
+        // Skewed (rotated) polar swath georef: inverse solves bilinear system across the whole frame.
+        var rot=new Georef(32,106,26,118,24,114,18,126);
+        boolean skewOk=true;
+        for(double u:new double[]{0,0.25,0.5,0.75,1})for(double v:new double[]{0,0.25,0.5,0.75,1}){
+            double[] ll=rot.latLon(u,v); double[] uv2=rot.uv(ll[0],ll[1]);
+            if(uv2==null||Math.abs(uv2[0]-u)>1e-4||Math.abs(uv2[1]-v)>1e-4)skewOk=false;
+        }
+        t(skewOk,"skewed swath georef forward/inverse roundtrip");
+        // Legacy gallery JSON without georef still loads as a valid product with null georef.
+        var legacy=Protocol.JSON.fromJson("{\"id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"sat\":\"x\",\"utc\":0,\"missingRows\":0,\"missingPixels\":0,\"downlink\":\"APT\",\"fecInfo\":\"\",\"width\":2,\"height\":2,\"metresPerPixelX\":4000,\"metresPerPixelY\":4000,\"dropped\":\"00\",\"night\":\"00\"}",Images.Product.class);
+        t(legacy!=null&&legacy.valid()&&legacy.georef()==null,"legacy product JSON without georef stays valid");
+        // Decoded product carries georef; survives JSON roundtrip; live thumbnail works mid-scan.
+        var scan=new Images.Scan(BlockPos.ZERO,1_700_000_000L,"APT",0.05,false,null,4,23.1,113.3,60);
+        for(int r=0;r<60;r++){scan.ok[r]=true;scan.rowNight[r]=false;for(int col=0;col<Apt.VIDEO;col++){scan.a[r][col]=(byte)80;scan.b[r][col]=(byte)100;scan.cld[r][col]=0;scan.m[r][col]=4;}}
+        var prod=scan.decode("fixture");
+        t(prod.georef()!=null&&prod.georef().valid(),"decoded product carries valid four-corner georef");
+        var json=Protocol.JSON.toJson(prod); var backProd=Protocol.JSON.fromJson(json,Images.Product.class);
+        t(backProd.georef()!=null&&backProd.georef().valid()&&Math.abs(backProd.georef().nwLat()-prod.georef().nwLat())<1e-9,"product georef survives JSON roundtrip");
+        var thumbScan=new Images.Scan(BlockPos.ZERO,1_700_000_000L,"APT",0.5,false,null,4,23.1,113.3,360);
+        for(int r=0;r<30;r++){thumbScan.ok[r]=true;thumbScan.rowNight[r]=false;for(int col=0;col<Apt.VIDEO;col++){thumbScan.a[r][col]=(byte)(40+col/6);thumbScan.b[r][col]=(byte)90;thumbScan.cld[r][col]=0;thumbScan.m[r][col]=1;}}
+        thumbScan.row=30;
+        var th=Images.liveThumb(thumbScan,64,28);
+        t(th!=null&&th.w()<=64&&th.h()<=28&&th.h()>=8&&th.rgb().length==th.w()*th.h()*3,"live thumb has bounded dims and RGB payload");
     }
     static void recordingRules(){
         same(RecordingRules.MIN_ROWS,4);
@@ -367,7 +486,7 @@ public final class OfflineChecks {
         t(((nightCold>>16)&255)>215,"night cold cloud top renders bright white");
         t(((nightWarm>>16)&255)<90&&((nightWarm>>8)&255)<100,"night warm surface renders dark slate, not material green/blue");
         // Thermal palette: warmer than 0x792248 and 0x602B82; none of the legacy purple/magenta hint colours appear anywhere.
-        for(int mode=0;mode<3;mode++)for(int v:new int[]{0,50,120,250,255})for(int ir:new int[]{40,150,240,255})for(int m:new int[]{0,1,4,7})for(int c:new int[]{0,120,254,255}){
+        for(int mode=0;mode<5;mode++)for(int v:new int[]{0,50,120,250,255})for(int ir:new int[]{40,150,240,255})for(int m:new int[]{0,1,4,7})for(int c:new int[]{0,120,254,255}){
             for(boolean drop:new boolean[]{false,true}){
                 int p=rp(mode,v,ir,m,c,false,drop,50,true);
                 t(p!=0x792248&&p!=0x602B82,"legacy purple/magenta colours removed");
@@ -403,6 +522,10 @@ public final class OfflineChecks {
         t(wedgeMatches,"telemetry wedge follows AVHRR format-4 16-level table (8 rows per step)");
         int dropOnSync=rp(0,200,200,0,0,false,true,brightA>=0?brightA:0,true);
         t(((dropOnSync>>16)&255)<50,"APT dropped line blacks out sync strip too (classic black dropout streak)");
+        int irGray=Render.pixel(3,20,180,1,0,false,false,50,50,200,100,false,0);
+        t(irGray==((180<<16)|(180<<8)|180),"mode 3 renders infrared grayscale B channel");
+        int comp=Render.pixel(4,60,150,4,0,false,false,50,50,200,100,false,0);
+        t(comp==((60<<16)|(((60+150)/2)<<8)|150),"mode 4 renders RGB composite R=vis G=(vis+ir)/2 B=ir");
     }
     static void scanAndTransfer() throws Exception {
         // Preview dimension aspect preservation and bounds.
@@ -597,5 +720,5 @@ public final class OfflineChecks {
     static boolean rejectIO(IoAction act){
         try{act.run();return false;}catch(java.io.IOException|IllegalArgumentException ex){return true;}catch(Exception ex){return false;}
     }
-    public static void main(String[] args) throws Exception{orbit();circuits();signal();aptFormat();recordingRules();imaging();rendering();scanAndTransfer();System.out.println("HamRadio-wxsat: "+checks+" offline assertions passed (no game process)");}
+    public static void main(String[] args) throws Exception{orbit();circuits();signal();aptFormat();lrptLink();georefProjection();recordingRules();imaging();rendering();scanAndTransfer();System.out.println("HamRadio-wxsat: "+checks+" offline assertions passed (no game process)");}
 }

@@ -52,7 +52,7 @@ public final class Images {
                           byte[] visible, byte[] infrared, byte[] land, byte[] cloud,
                           String dropped, String night, int width, int height,
                           double metresPerPixelX, double metresPerPixelY,
-                          String downlink, String fecInfo) {
+                          String downlink, String fecInfo, Georef georef) {
         public Product {
             if (id == null) id = "";
             if (sat == null) sat = "";
@@ -70,12 +70,23 @@ public final class Images {
             if (cloud == null || cloud.length != n) cloud = estimateCloud(visible, land);
             if (!Double.isFinite(metresPerPixelX) || metresPerPixelX <= 0) metresPerPixelX = 4000;
             if (!Double.isFinite(metresPerPixelY) || metresPerPixelY <= 0) metresPerPixelY = metresPerPixelX;
+            if (georef != null && !georef.valid()) georef = null;
+        }
+
+        /** 17-arg constructor for callers without a geographic reference (older saved scans/tests). */
+        public Product(String id, String sat, long utc, int missingRows, int missingPixels,
+                       byte[] visible, byte[] infrared, byte[] land, byte[] cloud,
+                       String dropped, String night, int width, int height,
+                       double metresPerPixelX, double metresPerPixelY,
+                       String downlink, String fecInfo) {
+            this(id, sat, utc, missingRows, missingPixels, visible, infrared, land, cloud,
+                    dropped, night, width, height, metresPerPixelX, metresPerPixelY, downlink, fecInfo, null);
         }
 
         /** Legacy JSON constructor: 80×80 square arrays without cloud/night arrays. */
         public Product(String id, String sat, long utc, int missingRows, int missingPixels,
                        byte[] visible, byte[] infrared, byte[] land, String dropped, String downlink, String fecInfo) {
-            this(id, sat, utc, missingRows, missingPixels, visible, infrared, land, null, dropped, null, 0, 0, 4000, 4000, downlink, fecInfo);
+            this(id, sat, utc, missingRows, missingPixels, visible, infrared, land, null, dropped, null, 0, 0, 4000, 4000, downlink, fecInfo, null);
         }
 
         private static byte[] filled(int n) { byte[] b = new byte[n]; Arrays.fill(b, Signal.MISSING); return b; }
@@ -92,7 +103,7 @@ public final class Images {
 
         public ImageMeta meta() {
             return new ImageMeta(id, sat, utc, missingRows, missingPixels, downlink, fecInfo, width, height,
-                    metresPerPixelX, metresPerPixelY, dropped, night, 4 * width * height);
+                    metresPerPixelX, metresPerPixelY, dropped, night, 4 * width * height, georef);
         }
 
         public boolean valid() {
@@ -164,6 +175,10 @@ public final class Images {
         long startMillis;
         int rsCorrected, rsUncorrected, segLost, segOk, nightRows;
         String lastStage = "待机";
+        double lrptBer, lrptCorr;
+        int[] lrptRs = {-1, -1, -1, -1};
+        byte[] lrptConst = new byte[0];
+        boolean lrptLock;
         private boolean aptTracking;
         private int lastAptShift;
 
@@ -334,12 +349,18 @@ public final class Images {
                 var res = DigitalLink.lrptRow(va, vb, vm, snr, threshold, seed + row * 0x51F15EEL, W);
                 markDigitalLoss(va, vb, vc, vm, wasMissing);
                 ok[row] = res.rowLocked();
+                lrptLock = res.rowLocked(); lrptBer = res.ber(); lrptCorr = res.corrMetric();
+                lrptRs = res.rsErrors(); lrptConst = res.constellation();
                 rsCorrected += res.rsCorrected(); rsUncorrected += res.uncorrectableUnits(); lastStage = res.stage();
                 if (!ok[row]) bad++;
-            } else if (mode.equals("HRIT")) {
-                var res = DigitalLink.hritRow(va, vb, vm, snr, threshold, seed + row * 0x7F4A7C15L, W);
+            } else if (mode.equals("HRIT") || mode.equals("AHRPT")) {
+                var res = mode.equals("AHRPT")
+                        ? DigitalLink.ahrptRow(va, vb, vm, snr, threshold, seed + row * 0x7F4A7C15L, W)
+                        : DigitalLink.hritRow(va, vb, vm, snr, threshold, seed + row * 0x7F4A7C15L, W);
                 markDigitalLoss(va, vb, vc, vm, wasMissing);
                 ok[row] = res.rowLocked();
+                lrptLock = res.rowLocked(); lrptBer = res.ber(); lrptCorr = res.corrMetric();
+                lrptRs = res.rsErrors(); lrptConst = res.constellation();
                 segLost += res.uncorrectableUnits(); segOk += res.unitsOk(); lastStage = res.stage();
                 if (!ok[row]) bad++;
             } else {
@@ -444,11 +465,23 @@ public final class Images {
                 }
             }
             String fec;
-            if (mode.equals("LRPT")) fec = "RS 已纠码字 " + rsCorrected + " · 不可纠突发 " + rsUncorrected + " 块 · " + lastStage;
-            else if (mode.equals("HRIT")) fec = "段校验通过 " + segOk + " / 丢弃 " + segLost + " 段 · " + lastStage;
+            if (mode.equals("LRPT")) fec = String.format(Locale.ROOT, "OQPSK 72k · Viterbi BER %.4f · RS 已纠 %d 符号 · 不可纠 %d 码字 · %s", lrptBer, rsCorrected, rsUncorrected, lastStage);
+            else if (mode.equals("HRIT") || mode.equals("AHRPT")) fec = (mode.equals("AHRPT") ? "AHRPT" : "HRIT") + " 段校验通过 " + segOk + " / 丢弃 " + segLost + " 段 · " + lastStage;
             else fec = "2400 Hz 副载波包络解调 · 39 位同步码 · 丢行 " + bad + (nightRows > 0 ? " · 含夜间 A/B 双红外通道" : " · 白天 A 可见 B 红外");
             return new Product(id.toString(), sat, started, gaps, missing, vis, ir, mat, cldOut, droppedSb.toString(), nightSb.toString(),
-                    pw, ph, groundW / pw, groundH / ph, mode, fec);
+                    pw, ph, groundW / pw, groundH / ph, mode, fec, georef());
+        }
+
+        /** Four-corner geographic reference of this swath, derived from the scan geometry. */
+        Georef georef() {
+            try {
+                double[] a = groundLatLon(0, 0), b = groundLatLon(0, W - 1);
+                double[] c = groundLatLon(totalRows - 1, 0), d = groundLatLon(totalRows - 1, W - 1);
+                Georef g = new Georef(a[0], a[1], b[0], b[1], c[0], c[1], d[0], d[1]);
+                return g.valid() ? g : null;
+            } catch (RuntimeException e) {
+                return null;
+            }
         }
 
         /** Main full-resolution image: daytime false colour or night IR enhancement. */
@@ -508,10 +541,48 @@ public final class Images {
         }
     }
 
+    /** Live thumbnail of the in-progress scan (top part filled, remaining rows dark slate). */
+    record Thumb(int w, int h, byte[] rgb) {}
+
+    static Thumb liveThumb(Scan scan, int maxW, int maxH) {
+        int rows = scan.row;
+        if (rows <= 0) return null;
+        double avgAlong = scan.alongCount > 0 ? scan.alongSum / scan.alongCount : (!scan.geo && scan.orbit != null ? scan.rowSeconds * 7000.0 : scan.pixel);
+        double groundW = W * scan.pixel, groundH = Math.max(1.0, scan.totalRows * avgAlong);
+        double aspect = groundW / groundH;
+        int ph = (int) Math.round(maxW / aspect);
+        if (ph > maxH) ph = maxH;
+        if (ph < 8) ph = 8;
+        int pw = (int) Math.round(ph * aspect);
+        if (pw > maxW) { pw = maxW; ph = Math.max(6, (int) Math.round(pw / aspect)); }
+        byte[] rgb = new byte[pw * ph * 3];
+        int scanned = Math.max(1, (int) Math.round((double) rows / scan.totalRows * ph));
+        for (int pr = 0; pr < ph; pr++) {
+            if (pr >= scanned) {
+                for (int pc = 0; pc < pw; pc++) {
+                    int idx = (pr * pw + pc) * 3;
+                    rgb[idx] = 16; rgb[idx + 1] = 20; rgb[idx + 2] = 28;
+                }
+                continue;
+            }
+            int r = Math.min(rows - 1, (int) ((long) pr * rows / scanned));
+            boolean drop = !scan.ok[r], night = scan.rowNight[r];
+            for (int pc = 0; pc < pw; pc++) {
+                int c = Math.min(W - 1, (int) ((long) pc * W / pw));
+                int col = Render.pixel(1, Byte.toUnsignedInt(scan.a[r][c]), Byte.toUnsignedInt(scan.b[r][c]),
+                        Byte.toUnsignedInt(scan.m[r][c]), Byte.toUnsignedInt(scan.cld[r][c]), night, drop, 0, 0, pw, ph, false, scan.started);
+                int idx = (pr * pw + pc) * 3;
+                rgb[idx] = (byte) (col >> 16); rgb[idx + 1] = (byte) (col >> 8); rgb[idx + 2] = (byte) col;
+            }
+        }
+        return new Thumb(pw, ph, rgb);
+    }
+
     /** Typed transfer metadata carried in each image chunk packet. */
     public record ImageMeta(String id, String sat, long utc, int missingRows, int missingPixels,
                             String downlink, String fecInfo, int width, int height,
-                            double metresPerPixelX, double metresPerPixelY, String dropped, String night, int rawLength) {}
+                            double metresPerPixelX, double metresPerPixelY, String dropped, String night, int rawLength,
+                            Georef georef) {}
 
     /** Rebuilds a Product from transfer metadata and unpacked channel planes; returns null on any inconsistency. */
     public static Product fromParts(ImageMeta meta, byte[][] planes) {
@@ -521,7 +592,7 @@ public final class Images {
         for (byte[] p : planes) if (p == null || p.length != n) return null;
         Product p = new Product(meta.id, meta.sat, meta.utc, meta.missingRows, meta.missingPixels,
                 planes[0], planes[1], planes[2], planes[3], meta.dropped, meta.night, meta.width, meta.height,
-                meta.metresPerPixelX, meta.metresPerPixelY, meta.downlink, meta.fecInfo);
+                meta.metresPerPixelX, meta.metresPerPixelY, meta.downlink, meta.fecInfo, meta.georef);
         return p.valid() ? p : null;
     }
 

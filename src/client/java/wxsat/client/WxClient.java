@@ -99,6 +99,10 @@ public final class WxClient implements ClientModInitializer {
             case "state":
             case "catalog":
             case "gallery":
+            case "live":
+            case "sats":
+            case "passes":
+            case "notice":
                if (screen instanceof StationScreen wx) {
                   wx.accept(s.op(), j);
                }
