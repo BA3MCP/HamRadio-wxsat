@@ -394,6 +394,7 @@ final class StationScreen extends Screen {
     // ---------------------------------------------------------------- layout helpers
 
     private int SB() { return w < 720 ? 104 : 124; }
+    private boolean compact() { return w < 520 || h < 320; }
     private int MX() { return x + SB() + 6; }
     private int MY() { return y + 26; }
     private int MW() { return w - SB() - 12; }
@@ -651,19 +652,21 @@ final class StationScreen extends Screen {
         String[] labels = catalog ? new String[]{"卫星目录", "过境计划"} : terminal ? new String[]{"接收机", "解码器", "图像查看", "过境计划", "卫星目录", "图库", "设置"} : new String[]{"设备控制"};
         String[] subs = catalog ? new String[]{"SATELLITES", "SCHEDULER"} : terminal ? new String[]{"RECORDER", "DECODER", "VIEWER", "SCHEDULER", "SATELLITES", "PRODUCTS", "SETTINGS"} : new String[]{"DEVICE"};
         int[] pages = catalog ? new int[]{4, 3} : terminal ? new int[]{0, 1, 2, 3, 4, 5, 6} : new int[]{0};
+        boolean cp = compact();
+        int itemH = cp ? 22 : 29;
         int iy = sy + 8;
         for (int i = 0; i < pages.length; i++) {
             int target = pages[i];
             boolean active = page == target;
-            boolean hover = inside(sx + 4, iy, sw - 8, 26);
+            boolean hover = inside(sx + 4, iy, sw - 8, itemH);
             if (active) {
-                g.fill(sx + 4, iy, sx + sw - 4, iy + 26, 0xFF15364A);
-                g.fill(sx + 4, iy, sx + 7, iy + 26, C_ACCENT);
-            } else if (hover) g.fill(sx + 4, iy, sx + sw - 4, iy + 26, 0xFF101D29);
-            g.text(font, labels[i], sx + 12, iy + 4, active ? 0xFFEAF6FF : C_MUTED, false);
-            g.text(font, subs[i], sx + 12, iy + 15, active ? 0xFF4FD8F2 : 0xFF4C6275, false);
-            hot(sx + 4, iy, sw - 8, 26, () -> enterPage(target));
-            iy += 29;
+                g.fill(sx + 4, iy, sx + sw - 4, iy + itemH, 0xFF15364A);
+                g.fill(sx + 4, iy, sx + 7, iy + itemH, C_ACCENT);
+            } else if (hover) g.fill(sx + 4, iy, sx + sw - 4, iy + itemH, 0xFF101D29);
+            g.text(font, labels[i], sx + 12, iy + (cp ? 5 : 4), active ? 0xFFEAF6FF : C_MUTED, false);
+            if (!cp) g.text(font, subs[i], sx + 12, iy + 15, active ? 0xFF4FD8F2 : 0xFF4C6275, false);
+            hot(sx + 4, iy, sw - 8, itemH, () -> enterPage(target));
+            iy += itemH + (cp ? 2 : 3);
         }
         int fy = sy + sh - 56;
         g.fill(sx + 6, fy - 6, sx + sw - 6, fy - 5, C_BORDER);
@@ -702,22 +705,23 @@ final class StationScreen extends Screen {
         }
         button(g, "调谐", ax + 2, ay + 60, lw - 4, 16, true, this::applyFrequency);
         int bw = (lw - 6) / 2;
-        int by = ay + 80;
+        int bs = compact() ? 15 : 18;
+        int by = ay + (compact() ? 64 : 80);
         int sdr = num(state, "sdr"), rate = num(state, "rate"), gain = num(state, "gain");
         String pol = str(state, "polar");
         boolean bias = (num(state, "setting") & 1) != 0, dop = (num(state, "setting") & 2) != 0;
         JsonObject listen = obj(state, "listen");
         boolean lOn = listen != null && bool(listen, "enabled"), spOn = listen != null && bool(listen, "speaker");
-        button(g, "SDR " + (sdr + 1) + "/4", ax + 2, by, bw, 16, () -> send("receiver", (sdr + 1) % 4)); by += 18;
+        button(g, "SDR " + (sdr + 1) + "/4", ax + 2, by, bw, 16, () -> send("receiver", (sdr + 1) % 4)); by += bs;
         button(g, fmt("%d kS/s", rate / 1000), ax + 2 + bw + 2, by - 18, bw, 16, () -> cycleRate(rate));
         button(g, "增益 " + gain + " dB", ax + 2, by, bw, 16, () -> cycleGain(gain));
-        button(g, "极化 " + pol, ax + 2 + bw + 2, by, bw, 16, () -> send("polar", switch (pol) { case "RHCP" -> "LHCP"; case "LHCP" -> "LINEAR"; default -> "RHCP"; })); by += 18;
-        button(g, "偏置 " + (bias ? "开" : "关"), ax + 2, by, bw, 16, !bias, () -> send("bias", "")); by += 18;
-        button(g, "多普勒 " + (dop ? "开" : "关"), ax + 2, by, bw, 16, dop, () -> send("doppler", "")); by += 18;
+        button(g, "极化 " + pol, ax + 2 + bw + 2, by, bw, 16, () -> send("polar", switch (pol) { case "RHCP" -> "LHCP"; case "LHCP" -> "LINEAR"; default -> "RHCP"; })); by += bs;
+        button(g, "偏置 " + (bias ? "开" : "关"), ax + 2, by, bw, 16, !bias, () -> send("bias", "")); by += bs;
+        button(g, "多普勒 " + (dop ? "开" : "关"), ax + 2, by, bw, 16, dop, () -> send("doppler", "")); by += bs;
         button(g, "静噪 −", ax + 2, by, bw, 16, () -> send("squelch", num(state, "squelch") - 2));
-        button(g, "静噪 +", ax + 2 + bw + 2, by, bw, 16, () -> send("squelch", num(state, "squelch") + 2)); by += 18;
+        button(g, "静噪 +", ax + 2 + bw + 2, by, bw, 16, () -> send("squelch", num(state, "squelch") + 2)); by += bs;
         button(g, "监听 " + (lOn ? "开" : "关"), ax + 2, by, bw, 16, lOn, () -> send("listen", ""));
-        button(g, "扬声器 " + (spOn ? "开" : "关"), ax + 2 + bw + 2, by, bw, 16, spOn, () -> send("speaker", "")); by += 18;
+        button(g, "扬声器 " + (spOn ? "开" : "关"), ax + 2 + bw + 2, by, bw, 16, spOn, () -> send("speaker", "")); by += bs;
         button(g, "◀ 上一颗", ax + 2, by, bw, 16, () -> stepSatellite(-1));
         button(g, "下一颗 ▶", ax + 2 + bw + 2, by, bw, 16, () -> stepSatellite(1)); by += 22;
         boolean rec = "RECORDING".equals(livePhase), sched = "SCHEDULED".equals(livePhase);
@@ -755,7 +759,11 @@ final class StationScreen extends Screen {
         g.text(font, "WATERFALL", rx + 6, wfY + 3, 0xFF4C6275, false);
         int wh = wfH - 14;
         uploadWaterfallIfDirty();
-        if (wfTex != null) blitTexture(g, TEX_WF, rx + 4, wfY + 12, Math.max(1, rw - 8), Math.max(1, wh), 64, 48);
+        if (wfTex != null) {
+            int n = Math.min(cascade.size(), 48);
+            int rowH = Math.max(1, wh / 48);
+            if (n > 0) g.blit(RenderPipelines.GUI_TEXTURED, TEX_WF, rx + 4, wfY + 12, 0f, 0f, Math.max(1, rw - 8), n * rowH, 64, n, 64, 48, -1);
+        }
         // job progress + status under waterfall
         int py = wfY + wfH + 6;
         int total = Math.max(1, liveTotal > 0 ? liveTotal : Math.max(1, num(state, "passLines")));
@@ -1168,6 +1176,23 @@ final class StationScreen extends Screen {
         String info = fmt("%d×%d · 缺行 %d · 缺块 %d · %.1f km/px · 缩放 %.2fx · %s",
                 iw, ih, image.missingRows(), image.missingPixels(), image.metresPerPixelX() / 1000.0, zoom, ViewerMap.MODES[viewerMode]);
         txt(g, info, vx + 4, vy + vh - 11, C_MUTED, vw - 8);
+        // GEO frame prev/next buttons
+        if (!gallery.isEmpty()) {
+            int cur = -1; List<JsonObject> frames = new ArrayList<>();
+            for (int gi = 0; gi < gallery.size(); gi++) {
+                JsonObject gp = gallery.get(gi).getAsJsonObject();
+                if (str(gp, "sat").equals(image.sat())) { frames.add(gp); if (str(gp, "id").equals(image.id())) cur = frames.size() - 1; }
+            }
+            if (frames.size() > 1 && cur >= 0) {
+                int fw = 26, fy2 = vy + 4;
+                final int cf = cur;
+                final JsonObject pf = cf > 0 ? frames.get(cf - 1) : null;
+                final JsonObject nf = cf < frames.size() - 1 ? frames.get(cf + 1) : null;
+                if (pf != null) button(g, "◀", vx + vw - fw * 2 - 12, fy2, fw, 14, () -> send("view", str(pf, "id")));
+                if (nf != null) button(g, "▶", vx + vw - fw - 6, fy2, fw, 14, () -> send("view", str(nf, "id")));
+                g.text(font, (cf + 1) + "/" + frames.size(), vx + vw - fw * 2 - 14, fy2 + 4, C_ACCENT, false);
+            }
+        }
         if (!image.fecInfo().isEmpty()) txt(g, "解码：" + image.fecInfo(), vx + 4, vy + 4, 0xFF8FA7B9, vw - 120);
     }
 
@@ -1257,7 +1282,8 @@ final class StationScreen extends Screen {
                     for (int i = 0; i < copy.length; i++) { int o = overlayCache[i]; if (o != 0) copy[i] = o & 0xFFFFFF; }
                 }
                 String name = id + "_view" + viewerMode + ".png";
-                ok = ViewerMap.savePng(dir.resolve(name), iw, ih, copy);
+                String annot = image.sat() + " " + utc(image.utc()) + " · " + ViewerMap.MODES[viewerMode];
+                ok = ViewerMap.savePng(dir.resolve(name), iw, ih, copy, annot);
                 local = ok ? "已导出 " + name : "导出失败";
             } else {
                 if (image.georef() == null) { local = "该图像缺少地理参考，无法投影导出"; localUntil = System.currentTimeMillis() + 3000; return; }
@@ -1266,7 +1292,8 @@ final class StationScreen extends Screen {
                 ensureProjection(ed[0], ed[1]);
                 if (projectionRgb == null) { local = "投影渲染失败"; localUntil = System.currentTimeMillis() + 3000; return; }
                 String name = id + "_map_" + projKind.name().toLowerCase(Locale.ROOT) + ".png";
-                ok = ViewerMap.savePng(dir.resolve(name), projCw, projCh, projectionRgb);
+                String annot = image.sat() + " " + utc(image.utc()) + " · " + new String[]{"等经纬","墨卡托","极射赤面","TPERS 盘面"}[projKind.ordinal()] + " 投影";
+                ok = ViewerMap.savePng(dir.resolve(name), projCw, projCh, projectionRgb, annot);
                 local = ok ? "已导出 " + name : "导出失败";
             }
         } catch (Exception e) {
@@ -1555,9 +1582,12 @@ final class StationScreen extends Screen {
         txt(g, fmt("成像：pass_lines %d 行 · 行间隔 %.2f s · 静止扫描 %d s · 预热 %d s", num(state, "passLines"), dbl(state, "rowSeconds"), num(state, "geoScanSeconds"), num(state, "preAosSeconds")), ax + 5, dy, C_MUTED, lw - 10); dy += 12;
         txt(g, fmt("接收：SDR %d/4 · %d kS/s · 增益 %d dB · 极化 %s · 静噪 %d dB", num(state, "sdr") + 1, num(state, "rate") / 1000, num(state, "gain"), str(state, "polar"), num(state, "squelch")), ax + 5, dy, C_TEXT, lw - 10); dy += 12;
         txt(g, fmt("偏置 %s · 多普勒 %s · 频率 %.6f MHz", (num(state, "setting") & 1) != 0 ? "开" : "关", (num(state, "setting") & 2) != 0 ? "开" : "关", lng(state, "hz") / 1e6), ax + 5, dy, C_MUTED, lw - 10); dy += 16;
-        button(g, "刷新星历（CelesTrak）", ax + 5, dy, lw - 10, 17, () -> send("refresh_orbits", "")); dy += 20;
-        button(g, "打开图库", ax + 5, dy, (lw - 12) / 2, 17, () -> enterPage(5));
-        button(g, "关闭终端", ax + 7 + (lw - 12) / 2, dy, (lw - 12) / 2, 17, () -> onClose()); dy += 22;
+        button(g, "自动录制: " + (bool(state, "autoRec") ? "开" : "关"), ax + 5, dy, (lw - 12) / 2, 17, bool(state, "autoRec"), () -> send("auto_record", ""));
+        button(g, "刷新星历", ax + 7 + (lw - 12) / 2, dy, (lw - 12) / 2, 17, () -> send("refresh_orbits", "")); dy += 20;
+        button(g, "导出预设", ax + 5, dy, (lw - 12) / 3, 17, () -> send("preset_save", ""));
+        button(g, "导入预设", ax + 7 + (lw - 12) / 3, dy, (lw - 12) / 3, 17, () -> send("preset_load", ""));
+        button(g, "打开图库", ax + 9 + 2 * (lw - 12) / 3, dy, (lw - 12) / 3, 17, () -> enterPage(5)); dy += 20;
+        button(g, "关闭终端", ax + 5, dy, lw - 10, 17, () -> onClose()); dy += 22;
         g.text(font, "LINK LOG · 链路预算明细（滚轮）", ax + 5, dy, C_ACCENT, false); dy += 12;
         JsonArray chain = arr(state, "chain");
         g.fill(ax + 4, dy, ax + lw - 4, ay + ah - 4, 0xFF08121B);

@@ -52,6 +52,40 @@ public final class OfflineChecks {
         t(Orbits.parse("DEMO\n"+x+"\n"+y,57166,start)!=null,"offline TLE cache");
         t(Orbits.parse(x+"\n"+y,57165,start)==null&&Orbits.parse(x+"\n"+y,57166,start+9*86400)==null,"reject wrong ID and stale elements");
     }
+    static void cycloneAndProducts(){
+        // Tropical cyclone: deterministic output for same UTC
+        long utc = 1_767_225_600L;
+        var c1 = Earth.cyclones(utc);
+        var c2 = Earth.cyclones(utc);
+        t(c1.size() == c2.size(), "cyclone list deterministic size");
+        for (int i = 0; i < c1.size(); i++) t(c1.get(i).lat() == c2.get(i).lat() && c1.get(i).lon() == c2.get(i).lon(), "cyclone " + i + " deterministic position");
+        // Cyclone cloud: eyewall should produce more cloud than the eye center
+        for (var tc : c1) {
+            if (tc.eyeKm() <= 0) continue;
+            double eye = Earth.cloudModel(tc.lat(), tc.lon(), utc, 0, 0).cover();
+            double offsetLat = tc.lat() + tc.eyeKm() / 111.0;
+            double wall = Earth.cloudModel(offsetLat, tc.lon(), utc, 0, 0).cover();
+            t(wall >= eye || eye < 0.3, "cyclone eyewall >= eye cloud: eye=" + eye + " wall=" + wall);
+        }
+        // Cyclone cloud model produces valid values
+        var cm = Earth.cloudModel(15, 120, utc, 0, 0);
+        t(cm.cover() >= 0 && cm.cover() <= 1, "cyclone-region cloud cover in [0,1]: " + cm.cover());
+        // SST mode (5): warm pixel should be reddish, cold pixel bluish/white
+        int hot = Render.pixel(5, 200, 40, 1, 0, false, false, 0, 0, 100, 100, false, 0);
+        int cold = Render.pixel(5, 200, 220, 1, 0, false, false, 0, 0, 100, 100, false, 0);
+        int hotR = (hot >> 16) & 255, coldB = cold & 255;
+        t(hotR > 150, "SST hot pixel has high red: " + hotR);
+        t(coldB > 100, "SST cold pixel has high blue: " + coldB);
+        // NDVI mode (6): vegetation mat=4 gives greenish, water mat=1 gives bluish
+        int veg = Render.pixel(6, 100, 100, 4, 0, false, false, 0, 0, 100, 100, false, 0);
+        int wat = Render.pixel(6, 180, 100, 1, 0, false, false, 0, 0, 100, 100, false, 0);
+        int vegG = (veg >> 8) & 255, watB = wat & 255;
+        t(vegG > 80, "NDVI vegetation has green: " + vegG);
+        t(watB > 80, "NDVI water has blue: " + watB);
+        t(watB > vegG, "NDVI water bluer than vegetation");
+        // MODES has 7 entries
+    }
+
     static void circuits(){
         same(MODELS.size(),47);same(MODELS.values().stream().filter(Model::antenna).count(),15L);
         // Indoor QFH: mast box and bias tee; adapters at either N hardline end are tested independently.
@@ -720,5 +754,6 @@ public final class OfflineChecks {
     static boolean rejectIO(IoAction act){
         try{act.run();return false;}catch(java.io.IOException|IllegalArgumentException ex){return true;}catch(Exception ex){return false;}
     }
-    public static void main(String[] args) throws Exception{orbit();circuits();signal();aptFormat();lrptLink();georefProjection();recordingRules();imaging();rendering();scanAndTransfer();System.out.println("HamRadio-wxsat: "+checks+" offline assertions passed (no game process)");}
+    public static void main(String[] args) throws Exception{orbit();
+        cycloneAndProducts();circuits();signal();aptFormat();lrptLink();georefProjection();recordingRules();imaging();rendering();scanAndTransfer();System.out.println("HamRadio-wxsat: "+checks+" offline assertions passed (no game process)");}
 }

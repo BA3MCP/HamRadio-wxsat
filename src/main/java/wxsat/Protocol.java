@@ -54,7 +54,7 @@ public final class Protocol {
         ServerPlayNetworking.registerGlobalReceiver(Command.TYPE,(packet,context)->Station.command(context.player(),packet));
     }
     static boolean state(ServerPlayer p,String op,Object data){
-        if(!ServerPlayNetworking.canSend(p,State.TYPE))return false;String s=JSON.toJson(data);if(s.length()>32_000)return false;
+        if(!ServerPlayNetworking.canSend(p,State.TYPE))return false;String s=JSON.toJson(data);if(s.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>32_000)return false;
         ServerPlayNetworking.send(p,new State(op,s));return true;
     }
     static void audio(ServerPlayer p,byte[] pcm,int percent){if(percent>0&&ServerPlayNetworking.canSend(p,Audio.TYPE))ServerPlayNetworking.send(p,new Audio(pcm,percent));}

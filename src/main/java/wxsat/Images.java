@@ -181,6 +181,7 @@ public final class Images {
         boolean lrptLock;
         private boolean aptTracking;
         private int lastAptShift;
+        private final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
 
         private boolean spValid, rowCurInited;
         private double curLat, curLon;
@@ -306,7 +307,6 @@ public final class Images {
             }
             int sy = chunk.getHeight(Heightmap.Types.WORLD_SURFACE, x & 15, z & 15);
             BlockState state = null;
-            var cursor = new BlockPos.MutableBlockPos();
             for (int k = 0; k < 6 && sy > level.getMinY(); k++, sy--) {
                 cursor.set(x, sy, z);
                 var s = chunk.getBlockState(cursor);

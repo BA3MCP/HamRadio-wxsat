@@ -122,6 +122,11 @@ public final class LrptLink {
 
     private LrptLink() {}
 
+    /** Releases this thread's waveform scratch buffers (call from Station.stop() on the server thread). */
+    static void clearBuffers() {
+        T_SYM_I.remove(); T_SYM_Q.remove(); T_WAVE_I.remove(); T_WAVE_Q.remove(); T_OUT_I.remove(); T_OUT_Q.remove();
+    }
+
     private static int mul(int a, int b) {
         if (a == 0 || b == 0) return 0;
         return EXP[LOG[a] + LOG[b]];

@@ -100,6 +100,48 @@ public final class Render {
             // RGB composite: visible drives red/green, infrared drives blue (warm surfaces, cool cloud tops).
             return rgb(v, (v + ir) / 2, ir);
         }
+        if (mode == 5) {
+            // Sea-surface temperature palette: ir 35 = warmest (~305 K), ir 252 = coldest (~185 K).
+            // Higher ir byte = colder scene temperature. Color: red(hot) → orange → yellow → green → cyan → blue → white(ice/cloud).
+            double t = Math.clamp((ir - 35) / 217.0, 0, 1); // 0 = hot, 1 = cold
+            int[][] stops = {{196, 22, 28}, {238, 118, 32}, {244, 196, 48}, {108, 186, 68}, {46, 168, 178}, {38, 96, 192}, {24, 48, 132}, {232, 240, 252}};
+            double[] pos = {0.0, 0.14, 0.28, 0.42, 0.55, 0.68, 0.82, 0.95};
+            if (t <= pos[0]) return rgb(stops[0][0], stops[0][1], stops[0][2]);
+            for (int i = 0; i < pos.length - 1; i++) {
+                if (t <= pos[i + 1]) {
+                    double k = (t - pos[i]) / (pos[i + 1] - pos[i]);
+                    int[] a = stops[i], b = stops[i + 1];
+                    return rgb((int) Math.round(a[0] + (b[0] - a[0]) * k), (int) Math.round(a[1] + (b[1] - a[1]) * k), (int) Math.round(a[2] + (b[2] - a[2]) * k));
+                }
+            }
+            return rgb(232, 240, 252);
+        }
+        if (mode == 6) {
+            // NDVI (Normalised Difference Vegetation Index) estimated from surface class + visible brightness.
+            double ndvi;
+            if (mat == 1) ndvi = -0.15 - 0.15 * (v / 255.0);        // water: negative
+            else if (mat == 2 || mat == 6) ndvi = 0.02;              // snow / ice: near zero
+            else if (mat == 3) ndvi = 0.0;                            // lava: hot target
+            else if (mat == 4) ndvi = 0.35 + 0.45 * (v / 255.0);     // vegetation: high
+            else if (mat == 5) ndvi = 0.04 + 0.06 * (v / 255.0);     // sand: very low
+            else ndvi = 0.08 + 0.14 * (v / 255.0);                    // bare soil / rock / urban: low-moderate
+            // Cloud suppresses NDVI signal
+            double alpha = Math.clamp(cloud / 254.0, 0, 1);
+            ndvi = ndvi * (1 - alpha) + 0.05 * alpha;
+            // NDVI colour ramp: -0.3 = deep blue (water), 0 = tan, 0.3 = yellow-green, 0.8 = dark green
+            double t = Math.clamp((ndvi + 0.3) / 1.1, 0, 1);
+            int[][] stops = {{30, 72, 168}, {168, 148, 96}, {208, 192, 52}, {108, 176, 56}, {44, 128, 38}, {18, 72, 24}};
+            double[] pos = {0.0, 0.2, 0.35, 0.5, 0.68, 0.88};
+            if (t <= pos[0]) return rgb(stops[0][0], stops[0][1], stops[0][2]);
+            for (int i = 0; i < pos.length - 1; i++) {
+                if (t <= pos[i + 1]) {
+                    double k = (t - pos[i]) / (pos[i + 1] - pos[i]);
+                    int[] a = stops[i], b = stops[i + 1];
+                    return rgb((int) Math.round(a[0] + (b[0] - a[0]) * k), (int) Math.round(a[1] + (b[1] - a[1]) * k), (int) Math.round(a[2] + (b[2] - a[2]) * k));
+                }
+            }
+            return rgb(18, 72, 24);
+        }
         if (mode == 2) {
             // IR thermal enhancement anchored to actual ir byte distribution (ir ~40-65 warm ground/sea, ~110-150 mid cloud, ~200-245 cold tops).
             double t = ir / 255.0;

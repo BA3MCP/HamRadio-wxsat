@@ -38,7 +38,7 @@ final class ViewerMap {
             {-26.20, 28.05}, {40.71, -74.01}, {34.05, -118.24}, {19.43, -99.13}, {-23.55, -46.63},
             {-34.60, -58.38}, {-33.87, 151.21}, {-36.85, 174.76}, {49.28, -123.12}, {64.15, -21.94}};
 
-    static final String[] MODES = {"灰阶 A 通道", "伪彩", "红外增强", "红外灰阶 B", "RGB 合成"};
+    static final String[] MODES = {"灰阶 A 通道", "伪彩", "红外增强", "红外灰阶 B", "RGB 合成", "海温 SST", "植被 NDVI"};
 
     record Adjust(boolean equalize, boolean invert, double brightness, double contrast, double gamma) {
         static final Adjust DEFAULT = new Adjust(false, false, 0.0, 1.0, 1.0);
@@ -230,15 +230,34 @@ final class ViewerMap {
         return Math.abs(lat) < 30 ? 0x123B5E : 0x143250;
     }
 
-    /** Writes an RGB array as PNG; returns true on success. */
-    static boolean savePng(Path file, int w, int h, int[] rgb) {
+    /** Writes an RGB array as PNG with optional annotation header; returns true on success. */
+    static boolean savePng(Path file, int w, int h, int[] rgb, String annotation) {
         try {
             if (file.getParent() != null) Files.createDirectories(file.getParent());
             BufferedImage bi = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
             for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) bi.setRGB(x, y, rgb[y * w + x] & 0xFFFFFF);
+            if (annotation != null && !annotation.isEmpty()) {
+                var g2 = bi.createGraphics();
+                // Top bar: dark translucent strip with white text
+                g2.setColor(new java.awt.Color(0, 0, 0, 160));
+                g2.fillRect(0, 0, w, 13);
+                g2.setColor(java.awt.Color.WHITE);
+                g2.setFont(new java.awt.Font("Monospaced", java.awt.Font.PLAIN, 10));
+                String clipped = annotation.length() > w / 6 ? annotation.substring(0, w / 6) : annotation;
+                g2.drawString(clipped, 2, 10);
+                // Bottom-right: mode label
+                g2.setColor(new java.awt.Color(0, 0, 0, 140));
+                g2.fillRect(w - 72, h - 12, 72, 12);
+                g2.setColor(java.awt.Color.LIGHT_GRAY);
+                g2.drawString("wxsat PNG", w - 68, h - 3);
+                g2.dispose();
+            }
             return ImageIO.write(bi, "PNG", file.toFile());
         } catch (IOException | RuntimeException e) {
             return false;
         }
     }
+
+    /** Legacy 4-arg overload without annotation. */
+    static boolean savePng(Path file, int w, int h, int[] rgb) { return savePng(file, w, h, rgb, null); }
 }

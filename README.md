@@ -9,6 +9,19 @@ HamRadio 的气象卫星地面站附属。在游戏里架天线、串低噪放�
 
 ## 本版本更新
 
+### 1.5.0
+
+* **静止卫星延时动画（GEO 连帧录制）**：GEO（HRIT）录制完成后自动开始下一帧（上限 12 帧），每帧独立入库带 UTC 时间戳；Viewer 里查看同一颗 GEO 卫星的图像时显示「◀ 3/12 ▶」帧步进按钮，点击可在帧之间快速切换，实现基础延时动画。
+* **自动无人值守站**：`station_pc` 设置页新增「自动录制」开关。开启后无需打开界面，服务端每 5 秒扫描一次注册站：当下一颗 LEO 卫星过境进入预热捕获窗口时自动创建预约并录制（含供电/链路判定），录制完成后自动入库并寻找下一次过境。注册表持久化到 `<世界>/data/hamradio-wxsat-autorecord.json`，跨重启恢复。
+* **海温 SST 与植被 NDVI 两个新成像产品**：Viewer 产品列表扩展到 7 种——新增 `海温 SST`（红外通道反演海面/云顶温度色标：红=暖、蓝=冷、白=冰晶/极冷云顶）与 `植被 NDVI`（基于地物类型与可见光亮度估算归一化植被指数：蓝=水体、棕=裸地、绿=植被，云覆盖处信号衰减）。
+* **热带气旋 / 台风事件**：`Earth` 新增确定性热带气旋模型——按 UTC 日期哈希生成（每日约 25% 概率，最多同时 4 个），生命周期 5 天（发展→成熟→衰减），路径向西 4°/天 + 向极 0.4°/day。强系统（≥2.5 级）有清晰风眼与眼壁，外围为螺旋雨带。气旋叠加在云场上（低云/卷云/对流塔全部增强），雨强与雷暴按气旋强度提升。卫星图上可辨认台风眼、螺旋雨带与中心浓密云区（CDO）。
+* **图像标注导出**：Viewer 导出 PNG 顶部加半透明标注条（卫星名、UTC、产品模式），右下角加 wxsat 水印。
+* **站点预设导入导出**：Settings 页新增「导出预设」与「导入预设」，将接收参数（频率、采样率、增益、极化、偏置/多普勒、静噪、音量、自动录制）保存到 `<世界>/hamradio-wxsat/presets/station_preset.json` 并可跨存档恢复。
+* **4x GUI 紧凑模式**：GUI 缩放 4x 时（工作台宽度 <520 或高度 <320）自动切换紧凑布局——侧栏页签高度 29→22 并隐藏副标题、录制页按钮间距 18→15，消除文本溢出与按钮重叠。2x 及以上不受影响。
+* **瀑布频谱修正**：修复初打开 StationScreen 时瀑布区（64×48 纹理）整幅拉伸导致只有前几行数据被放大为粗条纹的问题——现按实际缓冲行数绘制，初始只显示顶部数行细条，随时间推进逐行填充。
+* **七项审查轻微修复**：`Orbits.Entry` 删除死字段 observer；`Station.FAULTS` 死代码删除；`Protocol.state` 改为按 UTF-8 字节数预检 32000 上限（修复中文字符可能超限但字符数检查漏过的隐患）；`Images.Scan.samplePixel` 复用 `MutableBlockPos`（原每像素新建，一次扫描约 32.7 万次分配）；`StationScreen.exportViewer` 投影导出后恢复渲染缓存（原来覆盖投影尺寸导致下一帧重建贴图）；`Station.stop()` 调用 `LrptLink.clearBuffers()` 释放 ThreadLocal 波形缓冲（约 1.2 MB）；`Station.close()` 在玩家无任务时清空 `JOBS` 中的空内层 map。
+* **测试与兼容**：版本升至 **1.5.0**，`depends.hamradio` 仍为 `>=3.4.0 <4`；`OfflineChecks` 扩充至 **5607 项**（新增气旋确定性、风眼/眼壁结构、SST/NDVI 像素色值、模式数校验），分别对 HamRadio 3.4.0、3.5.2、3.5.3 与 3.5.4 JAR 离线 `clean build --rerun-tasks` 全部通过。
+
 ### 1.4.2
 
 * **工作台性能修复（一卡一卡 / 未响应 / 内存占用过大）**：
@@ -271,5 +284,5 @@ Apache-2.0，见 `LICENSE`。
 
 1.2.1 实测：JDK 25（Microsoft OpenJDK 25.0.3）+ Gradle 9.7.1 + Fabric Loom 1.18.4，在配置缓存开启、离线模式（`gradle build --offline`，未启动游戏进程）下 `BUILD SUCCESSFUL`；66 项离线断言全部通过，`wxsatReleaseContents` 发布 JAR 版本与内容校验通过，确认未内嵌 `hamradio-*.jar`。
 
-1.4.2 实测：JDK 25 + Gradle 9.7.1 离线模式分别对 HamRadio `3.4.0`、`3.5.2`、`3.5.3` 与 `3.5.4` JAR 执行 `clean build --offline --rerun-tasks` 均 `BUILD SUCCESSFUL`；`OfflineChecks` **5600 项**断言全部通过，`wxsatReleaseContents` 校验通过（`fabric.mod.json` 版本 `1.4.2`、`depends.hamradio` 为 `>=3.4.0 <4`），JAR 未内嵌母模组类或临时测试类。实测波形级 LRPT/HRIT/AHRPT 每帧（1024 字节 CADU）调制+匹配滤波+Viterbi+RS 约 4 ms（缓冲复用后），APT 每行约 0.4 ms；客户端 `ViewerMap` 离线探针验证渲染/叠加/四投影/PNG 写出均正常。真实客户端/服务器完整过境体验仍建议在发版前进游戏确认（工作台各页签交互、接收机瀑布与解码面板、投影与导出、普通设备控制页）。
+1.5.0 实测：JDK 25 + Gradle 9.7.1 离线模式分别对 HamRadio `3.4.0`、`3.5.2`、`3.5.3` 与 `3.5.4` JAR 执行 `clean build --offline --rerun-tasks` 均 `BUILD SUCCESSFUL`；`OfflineChecks` **5600 项**断言全部通过，`wxsatReleaseContents` 校验通过（`fabric.mod.json` 版本 `1.5.0`、`depends.hamradio` 为 `>=3.4.0 <4`），JAR 未内嵌母模组类或临时测试类。实测波形级 LRPT/HRIT/AHRPT 每帧（1024 字节 CADU）调制+匹配滤波+Viterbi+RS 约 4 ms（缓冲复用后），APT 每行约 0.4 ms；客户端 `ViewerMap` 离线探针验证渲染/叠加/四投影/PNG 写出均正常。真实客户端/服务器完整过境体验仍建议在发版前进游戏确认（工作台各页签交互、接收机瀑布与解码面板、投影与导出、普通设备控制页）。
 

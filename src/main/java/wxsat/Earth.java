@@ -17,6 +17,8 @@ package wxsat;
 
 import java.awt.image.BufferedImage;
 import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * 真实地球陆海底图、多层云物理模型与地表温度。
@@ -89,6 +91,72 @@ public final class Earth {
         return false;
     }
 
+    /** Deterministic tropical cyclone: active over a 5-day lifecycle with westward drift and poleward beta drift. */
+    public record Cyclone(double lat, double lon, double radiusKm, double eyeKm, double intensity) {}
+
+    private static final int CYC_CACHE_MIN = 10;
+    private static volatile List<Cyclone> cycloneCache = List.of();
+    private static volatile long cycloneCacheKey = Long.MIN_VALUE;
+
+    /** Returns 0–4 active cyclones at the given UTC second (deterministic, cached per 10-minute bucket). */
+    public static List<Cyclone> cyclones(long utc) {
+        long key = utc / (CYC_CACHE_MIN * 60L);
+        if (key == cycloneCacheKey) return cycloneCache;
+        var out = new ArrayList<Cyclone>();
+        long today = Math.floorDiv(utc, 86400L);
+        for (long d = today - 5; d <= today; d++) {
+            int h = (int) (d * 2654435761L) ^ 0x5EED00;
+            h ^= h >>> 16;
+            h *= 0x45D9F3B;
+            h ^= h >>> 13;
+            if ((h & 3) != 0) continue; // 25% spawn chance per day
+            double lat0 = 8.0 + ((h >> 4) & 15) * 1.1;       // 8–24.5°
+            double lon0 = ((h >> 8) & 255) * 1.42 - 120.0;    // -120° to 242° (wraps)
+            if (lon0 > 180) lon0 -= 360;
+            double cat = 1.0 + ((h >> 16) & 7) * 0.5;         // 1.0–4.5 intensity scale
+            if (cat > 4.0) cat = 4.0;
+            double age = (utc - d * 86400L) / 86400.0;
+            if (age < 0 || age > 5.0) continue;
+            // Intensity curve: ramp up 1d, peak 2d, decay 2d
+            double inten;
+            if (age < 1.0) inten = cat * age;
+            else if (age < 3.0) inten = cat;
+            else inten = cat * Math.max(0, (5.0 - age) / 2.0);
+            if (inten < 0.5) continue;
+            // Track: westward 4°/day, poleward 0.4°/day
+            double lon = lon0 - age * 4.0;
+            double lat = lat0 + age * 0.4;
+            double radiusKm = 150 + cat * 120; // 270–630 km
+            double eyeKm = inten >= 2.5 ? 12 + cat * 8 : 0; // eye only for strong systems
+            out.add(new Cyclone(Math.clamp(lat, -50, 50), Math.IEEEremainder(lon, 360), radiusKm, eyeKm, Math.clamp(inten / 4.0, 0, 1)));
+        }
+        // Sort by intensity descending so stronger cyclones dominate
+        out.sort((a, b) -> Double.compare(b.intensity, a.intensity));
+        if (out.size() > 4) out = new ArrayList<>(out.subList(0, 4));
+        cycloneCacheKey = key;
+        cycloneCache = List.copyOf(out);
+        return cycloneCache;
+    }
+
+    /** Cyclone cloud fraction at (lat,lon) for a given cyclone; 0 = clear, 1 = full overcast. */
+    private static double cycloneCloud(double lat, double lon, Cyclone c) {
+        double dKm = Geo.groundMetres(lat, lon, c.lat(), c.lon()) / 1000.0;
+        if (dKm > c.radiusKm()) return 0;
+        double bearing = Geo.bearing(c.lat(), c.lon(), lat, lon);
+        double rNorm = dKm / c.radiusKm();
+        double eyeNorm = c.eyeKm() / c.radiusKm();
+        // Clear eye
+        if (eyeNorm > 0 && rNorm < eyeNorm * 0.6) return 0;
+        // Spiral modulation (2 arms rotating with time)
+        double phase = Math.toRadians(bearing) * 2 + rNorm * 9.0;
+        double spiral = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(phase));
+        // Radial profile: peak at eyewall, decaying outward
+        double peak = eyeNorm > 0 ? eyeNorm : 0.12;
+        double radial = Math.exp(-Math.pow((rNorm - peak) / 0.28, 2));
+        double result = radial * spiral * c.intensity();
+        return Math.clamp(result, 0, 1);
+    }
+
     private static double hash(int x, int y, int seed) {
         int h = x * 374761393 + y * 668265263 + seed * 1442695041;
         h = (h ^ (h >> 13)) * 1274126177;
@@ -151,6 +219,14 @@ public final class Earth {
         double tb = Double.isFinite(thunderBoost) ? Math.clamp(thunderBoost, 0, 2) : 0;
         if (tb > 0.1) rb = Math.max(rb, 0.9 + 0.4 * tb);
 
+        // Tropical cyclone: compute max cloud contribution once, used for both rain/thunder boost and cloud overlay
+        double cycMax = 0;
+        for (var tc : cyclones(utc)) {
+            double cc = cycloneCloud(lat, lon, tc);
+            if (cc > cycMax) cycMax = cc;
+        }
+        if (cycMax > 0) { rb = Math.max(rb, cycMax * 1.8); tb = Math.max(tb, cycMax * 0.9); }
+
         double absLat = Math.abs(lat);
         double windDir = Math.clamp((absLat - 23.0) / 12.0, -1.0, 1.0);
         // Bounded advection: uniform eastward drift for continuity plus bounded sinusoidal wind-band phase offset.
@@ -188,6 +264,13 @@ public final class Earth {
         double cbField = fbm(u * 2.2 + wx * 1.6, v * 2.2 + wy * 1.6, 55);
         double cbThresh = 0.62 - 0.06 * it - 0.04 * storm - 0.14 * rb;
         double towerCover = smoothstep(cbThresh, cbThresh + 0.32, cbField) * Math.clamp(1.1 - 1.05 * subtrop + 0.5 * rb, 0, 1);
+
+        // Overlay tropical cyclone cloud on top of the base field
+        if (cycMax > 0) {
+            lowCover = Math.max(lowCover, cycMax * 0.95);
+            towerCover = Math.max(towerCover, cycMax * 0.80);
+            cirrusCover = Math.max(cirrusCover, cycMax * 0.50);
+        }
 
         double oLow = 3.4 * lowCover, oCir = 0.32 * cirrusCover, oTow = 8.5 * towerCover;
         double optical = oLow + oCir + oTow;

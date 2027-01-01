@@ -108,7 +108,7 @@ public final class Orbits {
         return "X 波段 7.8 GHz";
     }
     static Path config(){return FabricLoader.getInstance().getConfigDir().resolve("hamradio-wxsat");}
-    record Entry(Orbit orbit,Orbit.Observer observer){}
+    record Entry(Orbit orbit){}
     private record PassCache(long bucket,Orbit.Observer point,List<Orbit.Pass> passes){}
 
     private static volatile Map<Integer,Entry> data=Map.of();
@@ -164,7 +164,7 @@ public final class Orbits {
         var tleDir=dir.resolve("orbits");Files.createDirectories(tleDir);
         Map<Integer,String[]> groupTle=online?fetchGroup(group,tleDir):Map.of();
 
-        long now=now();var observer=origin;var result=new HashMap<Integer,Entry>();int hits=0;
+        long now=now();var result=new HashMap<Integer,Entry>();int hits=0;
         for(Sat s:CATALOG){
             if(s.demo)continue;
             if(worker!=owner||Thread.currentThread().isInterrupted())return;
@@ -183,7 +183,7 @@ public final class Orbits {
             if(o==null){
                 try{if(Files.size(f)<=8192){var local=firstPair(Files.readString(f));if(local!=null)o=build(local,s.id,now);}}catch(Exception ignored){}
             }
-            if(o!=null)result.put(s.id,new Entry(o,observer));
+            if(o!=null)result.put(s.id,new Entry(o));
         }
         source=hits>0?("CelesTrak "+group+" 组，命中 "+hits+" 颗"):"本地缓存";
         if(worker==owner){data=Map.copyOf(result);PASS_CACHE.clear();}
@@ -196,7 +196,7 @@ public final class Orbits {
     private static Map<Integer,String[]> fetchGroup(String group,Path tleDir){
         try{
             String url="https://celestrak.org/NORAD/elements/gp.php?GROUP="+URLEncoder.encode(group,StandardCharsets.UTF_8)+"&FORMAT=TLE";
-            var req=HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(12)).header("User-Agent","HamRadio-wxsat/1.4.2").build();
+            var req=HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(12)).header("User-Agent","HamRadio-wxsat/1.5.0").build();
             var res=HTTP.send(req,HttpResponse.BodyHandlers.ofString(StandardCharsets.US_ASCII));
             if(res.statusCode()!=200)return Map.of();
             String body=res.body();
@@ -216,7 +216,7 @@ public final class Orbits {
     private static String[] fetchOne(int id){
         try{
             var req=HttpRequest.newBuilder(URI.create("https://celestrak.org/NORAD/elements/gp.php?CATNR="+id+"&FORMAT=TLE"))
-                .timeout(Duration.ofSeconds(8)).header("User-Agent","HamRadio-wxsat/1.4.2").build();
+                .timeout(Duration.ofSeconds(8)).header("User-Agent","HamRadio-wxsat/1.5.0").build();
             var res=HTTP.send(req,HttpResponse.BodyHandlers.ofString(StandardCharsets.US_ASCII));
             if(res.statusCode()!=200)return null;
             return firstPair(res.body());

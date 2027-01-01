@@ -41,7 +41,7 @@ public final class WxEntity extends BlockEntity {
         final Map<Integer,Link> links=new HashMap<>();
         final Map<Integer,String> adapters=new HashMap<>();
         public String feed="",polar="RHCP",status="待机";
-        public boolean failed,enabled=true;
+        public boolean failed,enabled=true,autoRecord;
         public double az,el; public int target;
         public long hz=137_100_000L; public int rate=1_024_000,gain=24,setting=0,volume=60,squelch=5;
         Unit(String id){this(id,UUID.randomUUID());}
@@ -49,14 +49,14 @@ public final class WxEntity extends BlockEntity {
         public Catalog.Model model(){return Catalog.MODELS.get(id);}
         CompoundTag tag(){
             var t=new CompoundTag();t.putString("type",id);t.putString("serial",serial.toString());
-            t.putBoolean("broken",failed);t.putBoolean("enabled",enabled);t.putString("feed",feed);t.putString("polar",polar);t.putString("status",status);
+            t.putBoolean("broken",failed);t.putBoolean("enabled",enabled);t.putBoolean("auto",autoRecord);t.putString("feed",feed);t.putString("polar",polar);t.putString("status",status);
             t.putDouble("az",az);t.putDouble("el",el);t.putInt("track",target);t.putLong("hz",hz);t.putInt("rate",rate);t.putInt("gain",gain);t.putInt("set",setting);t.putInt("volume",volume);t.putInt("squelch",squelch);
             for(var e:links.entrySet())t.put("wire"+e.getKey(),e.getValue().tag(e.getKey()));
             for(var e:adapters.entrySet())t.putString("adapter"+e.getKey(),e.getValue());return t;
         }
         static Unit read(CompoundTag t){
             String id=t.getStringOr("type","");if(!Catalog.MODELS.containsKey(id)||Catalog.MODELS.get(id).itemOnly())return null;
-            var u=new Unit(id,UUID.fromString(t.getStringOr("serial","")));u.failed=t.getBooleanOr("broken",false);u.enabled=t.getBooleanOr("enabled",true);
+            var u=new Unit(id,UUID.fromString(t.getStringOr("serial","")));u.failed=t.getBooleanOr("broken",false);u.enabled=t.getBooleanOr("enabled",true);u.autoRecord=t.getBooleanOr("auto",false);
             u.feed=t.getStringOr("feed","");if(!Set.of("feed_septum","feed_helix").contains(u.feed))u.feed="";
             u.polar=t.getStringOr("polar","RHCP");if(!Set.of("RHCP","LHCP","LINEAR").contains(u.polar))u.polar="RHCP";
             u.status=t.getStringOr("status","待机");u.az=normalize(t.getDoubleOr("az",0));u.el=clamp(t.getDoubleOr("el",0),-10,90);u.target=t.getIntOr("track",0);

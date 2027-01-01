@@ -16,6 +16,7 @@
 package wxsat;
 
 import java.util.*;
+import java.nio.file.*;
 import java.util.concurrent.*;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.core.BlockPos;
@@ -24,8 +25,10 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.*;
+import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.Vec3;
 import radio.WxParent;
+import radio.orbit.Orbit;
 import static wxsat.WxEntity.*;
 
 public final class Station {
@@ -36,13 +39,14 @@ public final class Station {
     private static final Map<UUID,Long> NEXT=new HashMap<>();
     private static final Map<String,Recent> RECENT=new HashMap<>();
     private static String recentKey(UUID owner,Ref ref){return RecordingRules.pendingSlotKey(owner.toString(),ref.pos().asLong(),ref.serial().toString(),ref.slot());}
-    private static final Map<Ref,Long> FAULTS=new HashMap<>();
     private static final Map<UUID,Listen> LISTEN=new HashMap<>();
     private static final ExecutorService FILES=Executors.newSingleThreadExecutor(r->{var t=new Thread(r,"wxsat-gallery");t.setDaemon(true);return t;});
     private static final Set<String> FILE_BUSY=ConcurrentHashMap.newKeySet();
     private static final Map<String,UUID> LATEST_SAVE=new HashMap<>();
     private static boolean reservationsDirty;
     private static long rrCursor;
+    record AutoEntry(UUID owner,String dimension,long pos){}
+    private static final Map<Long,AutoEntry> AUTO_STATIONS=new ConcurrentHashMap<>();
     private static final Map<UUID,LiveMetrics> LAST_METRICS=new HashMap<>();
     private record LiveMetrics(int satId,double snr,double error,double hz,double doppler,int rate,int gain,long utc){}
     private record Session(ServerLevel level,Ref ref,boolean catalog){}
@@ -51,7 +55,7 @@ public final class Station {
     enum Phase { SCHEDULED, RECORDING }
     static final class Job {
         final Ref station;final ServerLevel level;final int sat;final Reception.Tune tune;final long rise,set;final UUID owner;
-        Phase phase;Images.Scan scan;String label="";boolean checked;double snr;
+        Phase phase;Images.Scan scan;String label="";boolean checked;double snr;int frameCount;
         long failSinceMs=-1;
         Job(ServerPlayer p,At at,int sat,Reception.Tune tune,long rise,long set,Phase phase){this(p.getUUID(),p.level(),at.ref(),sat,tune,rise,set,phase);}
         Job(UUID owner,ServerLevel level,Ref station,int sat,Reception.Tune tune,long rise,long set,Phase phase){this.owner=owner;this.station=station;this.level=level;this.sat=sat;this.tune=tune;this.rise=rise;this.set=set;this.phase=phase;}
@@ -60,9 +64,12 @@ public final class Station {
     }
     static int index(WxEntity.Unit u){return Orbits.sat(u.target)==null?33591:u.target;}
     private static Reception.Tune tune(WxEntity.Unit u){return new Reception.Tune(u.hz,u.rate,u.gain,u.polar,(u.setting&1)!=0,(u.setting&2)!=0,Math.clamp(u.volume-60,0,3));}
-    public static void close(ServerPlayer p){SESSIONS.remove(p.getUUID());NEXT.remove(p.getUUID());LISTEN.remove(p.getUUID());LAST_METRICS.remove(p.getUUID());}
+    public static void close(ServerPlayer p){
+        SESSIONS.remove(p.getUUID());NEXT.remove(p.getUUID());LISTEN.remove(p.getUUID());LAST_METRICS.remove(p.getUUID());
+        JOBS.computeIfPresent(p.getUUID(),(k,v)->v.isEmpty()?null:v);
+    }
     static void start(MinecraftServer server){
-        Orbits.start(server);long now=Orbits.now();
+        Orbits.start(server);loadAutoRecord(server);long now=Orbits.now();
         for(var q:Reservations.load(server)){
             if(!Reservations.eligible(q,now)||Orbits.sat(q.satellite())==null||Orbits.sat(q.satellite()).demo()||Orbits.sat(q.satellite()).geo())continue;
             try{
@@ -82,7 +89,7 @@ public final class Station {
         for(var owned:List.copyOf(JOBS.values()))for(Job j:List.copyOf(owned.values()))if(j.scan!=null&&RecordingRules.canSave(j.scan.row))endJob(null,j,true,null);
         try{FILES.submit(()->{}).get(8,TimeUnit.SECONDS);}catch(Exception ignored){}
         try{saveReservations(s).get(2,TimeUnit.SECONDS);}catch(Exception ignored){}
-        Orbits.stop();SESSIONS.clear();NEXT.clear();LISTEN.clear();JOBS.clear();RECENT.clear();FAULTS.clear();FILE_BUSY.clear();Wiring.clear();LATEST_SAVE.clear();LAST_METRICS.clear();reservationsDirty=false;
+        Orbits.stop();SESSIONS.clear();NEXT.clear();LISTEN.clear();JOBS.clear();RECENT.clear();FILE_BUSY.clear();Wiring.clear();LATEST_SAVE.clear();LAST_METRICS.clear();reservationsDirty=false;LrptLink.clearBuffers();
     }
     static At current(ServerPlayer p,Session s){
         if(s==null||s.catalog||s.level!=p.level()||Vec3.atCenterOf(s.ref.pos()).distanceToSqr(p.position())>Math.pow(Math.max(4.5,p.blockInteractionRange()+1.5),2))return null;
@@ -173,6 +180,29 @@ public final class Station {
             case "doppler"->u.setting^=2;
             case "receiver"->u.volume=60+Math.clamp(Integer.parseInt(c.arg()),0,3);
             case "listen"->{Listen x=LISTEN.getOrDefault(id,new Listen(false,false));LISTEN.put(id,new Listen(!x.enabled,x.speaker));}
+                case "preset_save"->{if(u.id.equals("station_pc")){var srv=p.level().getServer();String bk="preset";if(!FILE_BUSY.add(bk))return;
+                    FILES.submit(()->{try{
+                        var dir=srv.getWorldPath(LevelResource.ROOT).resolve("hamradio-wxsat/presets");Files.createDirectories(dir);
+                        var o=new com.google.gson.JsonObject();o.addProperty("version",1);o.addProperty("hz",u.hz);o.addProperty("rate",u.rate);o.addProperty("gain",u.gain);
+                        o.addProperty("polar",u.polar);o.addProperty("setting",u.setting);o.addProperty("volume",u.volume);o.addProperty("squelch",u.squelch);o.addProperty("autoRecord",u.autoRecord);
+                        Files.writeString(dir.resolve("station_preset.json"),Protocol.JSON.toJson(o));
+                        srv.execute(()->{if(srv.getPlayerList().getPlayer(id)!=null)WxBlock.msg(p,"预设已导出");});
+                    }catch(Exception ex){}finally{FILE_BUSY.remove(bk);}});
+                }return;}
+                case "preset_load"->{if(u.id.equals("station_pc")){var srv=p.level().getServer();String bk="preset";if(!FILE_BUSY.add(bk))return;
+                    FILES.submit(()->{try{
+                        var file=srv.getWorldPath(LevelResource.ROOT).resolve("hamradio-wxsat/presets/station_preset.json");
+                        if(!Files.isRegularFile(file)){srv.execute(()->{if(srv.getPlayerList().getPlayer(id)!=null)WxBlock.msg(p,"未找到预设文件");});return;}
+                        var o=Protocol.JSON.fromJson(Files.readString(file),com.google.gson.JsonObject.class);
+                        srv.execute(()->{var pl=srv.getPlayerList().getPlayer(id);if(pl==null)return;
+                            u.hz=Math.clamp(o.get("hz").getAsLong(),24_000_000L,1_800_000_000L);u.rate=Math.clamp(o.get("rate").getAsInt(),48_000,6_000_000);
+                            u.gain=Math.clamp(o.get("gain").getAsInt(),0,48);String pol=o.get("polar").getAsString();if(POL.contains(pol))u.polar=pol;
+                            u.setting=Math.clamp(o.get("setting").getAsInt(),0,3);u.volume=Math.clamp(o.get("volume").getAsInt(),0,100);
+                            u.squelch=Math.clamp(o.get("squelch").getAsInt(),-15,35);
+                            a.e().sync();WxBlock.msg(pl,"预设已导入");state(pl,a,"state");});
+                    }catch(Exception ex){}finally{FILE_BUSY.remove(bk);}});
+                }return;}
+case "auto_record"->{if(u.id.equals("station_pc")){u.autoRecord=!u.autoRecord;if(u.autoRecord)AUTO_STATIONS.put(a.e().getBlockPos().asLong(),new AutoEntry(p.getUUID(),p.level().dimension().identifier().toString(),a.e().getBlockPos().asLong()));else AUTO_STATIONS.remove(a.e().getBlockPos().asLong());saveAutoRecord(p.level().getServer());}}
             case "speaker"->{Listen x=LISTEN.getOrDefault(id,new Listen(false,false));LISTEN.put(id,new Listen(x.enabled,!x.speaker));}
             case "record","reserve"->startJob(p,a,c.op().equals("reserve"));
             case "cancel"->{Job j=jobs(id).get(a.ref());if(j==null){u.status="当前设备没有进行中的录制或预约";}else{endJob(p,j,true,"已手动取消");saveReservations(p.level().getServer());reservationsDirty=false;}}
@@ -313,7 +343,16 @@ public final class Station {
                     return sn;
                 },rem);
                 j.checked=true;
-                if(j.scan.full()){var pl=server.getPlayerList().getPlayer(j.owner);endJob(pl,j,false,null);}
+                if(j.scan.full()){
+                    var geoSat=Orbits.sat(j.sat);
+                    if(geoSat!=null&&geoSat.geo()&&j.frameCount<12){
+                        String fk=recentKey(j.owner,j.station);
+                        var fr=new Recent(j.owner,j.station,j.level,j.sat,j.tune,j.scan,"GEO 帧 "+(j.frameCount+1)+"/12 "+Orbits.utc(Orbits.now()));
+                        RECENT.put(fk,fr);LATEST_SAVE.put(fk,j.scan.id);save(fr);
+                        j.frameCount++;j.scan=newScan(a.e().getBlockPos(),geoSat,Orbits.now());
+                        a.u().status="录制中 "+(j.frameCount)+"/12 帧";a.e().sync();
+                    } else {var pl=server.getPlayerList().getPlayer(j.owner);endJob(pl,j,false,null);}
+                }
             }
         }
         if(reservationsDirty){reservationsDirty=false;saveReservations(server);}
@@ -331,7 +370,66 @@ public final class Station {
         }
         if(tick%4==0) livePush(server,tick,now);
         if(tick%2==0) monitoring(server,tick,now);
+        if(tick%100==0) autoTick(server);
     }
+    /** Auto-record: find and start the next LEO pass within the capture window for each registered auto station. */
+    private static void autoTick(MinecraftServer server){
+        long now=Orbits.now();
+        for(var entry:List.copyOf(AUTO_STATIONS.values())){
+            var level=server.getLevel(ResourceKey.create(Registries.DIMENSION,Identifier.parse(entry.dimension())));
+            if(level==null)continue;
+            var pos=BlockPos.of(entry.pos());
+            if(!level.isLoaded(pos))continue;
+            if(!(level.getBlockEntity(pos) instanceof WxEntity e)||e.units[MAIN]==null||!e.units[MAIN].autoRecord||!e.units[MAIN].id.equals("station_pc")){
+                AUTO_STATIONS.remove(entry.pos());saveAutoRecord(server);continue;
+            }
+            var ref=new Ref(pos,MAIN,e.units[MAIN].serial);
+            if(JOBS.values().stream().anyMatch(m->m.containsKey(ref)))continue;
+            if(JOBS.values().stream().mapToInt(Map::size).sum()>=16)continue;
+            var owned=jobs(entry.owner());if(owned.size()>=3)continue;
+            var obs=Orbits.observerAt(pos);
+            Orbits.Sat best=null;Orbit.Pass bestPass=null;
+            for(var sat:Orbits.CATALOG){
+                if(sat.geo()||sat.demo())continue;
+                var pass=Orbits.pass(sat,now,obs);
+                if(pass==null)continue;
+                if(pass.rise()-now>WxConfig.preAosSeconds+WxConfig.acquireGraceSeconds)continue;
+                if(bestPass==null||pass.rise()<bestPass.rise()){best=sat;bestPass=pass;}
+            }
+            if(best==null)continue;
+            var u=e.units[MAIN];
+            u.target=best.id();u.hz=best.hz();u.rate=best.width()>600_000?2_560_000:1_024_000;u.polar=best.polar();
+            owned.put(ref,new Job(entry.owner(),level,ref,best.id(),tune(u),bestPass.rise(),bestPass.set(),Phase.SCHEDULED));
+            u.status="自动预约 "+best.name()+" "+Orbits.utc(bestPass.rise());e.sync();
+            reservationsDirty=true;
+        }
+    }
+
+    private static void saveAutoRecord(MinecraftServer server){
+        var list=List.copyOf(AUTO_STATIONS.values());
+        FILES.submit(()->{
+            try{
+                var dir=server.getWorldPath(LevelResource.ROOT).resolve("data");
+                java.nio.file.Files.createDirectories(dir);
+                var arr=new com.google.gson.JsonArray();
+                for(var e:list){var o=new com.google.gson.JsonObject();o.addProperty("owner",e.owner().toString());o.addProperty("dim",e.dimension());o.addProperty("pos",e.pos());arr.add(o);}
+                java.nio.file.Files.writeString(dir.resolve("hamradio-wxsat-autorecord.json"),Protocol.JSON.toJson(arr));
+            }catch(Exception ignored){}
+        });
+    }
+    private static void loadAutoRecord(MinecraftServer server){
+        try{
+            var file=server.getWorldPath(LevelResource.ROOT).resolve("data/hamradio-wxsat-autorecord.json");
+            if(!java.nio.file.Files.isRegularFile(file))return;
+            var arr=Protocol.JSON.fromJson(java.nio.file.Files.readString(file),com.google.gson.JsonArray.class);
+            for(var el:arr){
+                if(!el.isJsonObject())continue;
+                var o=el.getAsJsonObject();
+                try{AUTO_STATIONS.put(o.get("pos").getAsLong(),new AutoEntry(UUID.fromString(o.get("owner").getAsString()),o.get("dim").getAsString(),o.get("pos").getAsLong()));}catch(Exception ignored){}
+            }
+        }catch(Exception ignored){}
+    }
+
     private static void monitoring(MinecraftServer server,int tick,long now){
         int served=0;for(var en:LISTEN.entrySet()){
             if(served>=8||!en.getValue().enabled)continue;var p=server.getPlayerList().getPlayer(en.getKey());if(p==null)continue;var a=current(p,SESSIONS.get(en.getKey()));if(a==null||!a.u().id.equals("station_pc"))continue;
@@ -387,7 +485,7 @@ public final class Station {
                     if(th!=null){var tm=new LinkedHashMap<String,Object>();tm.put("w",th.w());tm.put("h",th.h());tm.put("rgb",Base64.getEncoder().encodeToString(th.rgb()));data.put("thumb",tm);}
                 }
             }
-            data.put("listen",LISTEN.getOrDefault(p.getUUID(),new Listen(false,false)));data.put("pending",RECENT.containsKey(recentKey(p.getUUID(),a.ref())));
+            data.put("autoRec",u.autoRecord);data.put("listen",LISTEN.getOrDefault(p.getUUID(),new Listen(false,false)));data.put("pending",RECENT.containsKey(recentKey(p.getUUID(),a.ref())));
             data.put("spectrum",Base64.getEncoder().encodeToString(Signal.sample(sat.mode(),now*113+p.level().getGameTime(),lk.snr(),lk.error(),settings.rate(),settings.gain(),j==null||j.scan==null?37:j.scan.sample).spectrum()));
             if("state".equals(op)||"open".equals(op))LAST_METRICS.put(p.getUUID(),new LiveMetrics(sat.id(),lk.snr(),lk.error(),settings.hz(),lk.doppler(),settings.rate(),settings.gain(),now));
         }Protocol.state(p,op,data);
