@@ -135,6 +135,16 @@ public final class OfflineChecks {
         for(String mode:List.of("APT","LRPT","HRIT")){var s=Signal.sample(mode,23,12,0,1_024_000,24,5);same(s.spectrum().length,64);same(s.pcm().length,960);}
         var sp0=Signal.sample("APT",23,20,0,1_024_000,24,5).spectrum();var sp1=Signal.sample("APT",23,20,250_000,1_024_000,24,5).spectrum();
         t(!Arrays.equals(sp0,sp1),"spectrum reacts to carrier offset");
+        // Median-based normalisation: a strong carrier reaches full scale while an unlinked receiver
+        // (pure noise) keeps a calm floor instead of a full-height dancing wall.
+        var strong=Signal.sample("APT",7,26,0,1_024_000,24,5).spectrum();
+        int peak=0;for(int i=0;i<strong.length;i++)peak=Math.max(peak,Byte.toUnsignedInt(strong[i]));
+        t(peak>=92,"strong APT carrier reaches full scale: peak="+peak);
+        var weak=Signal.sample("APT",7,-6,0,1_024_000,24,5).spectrum();
+        int wmax=0;for(int i=0;i<weak.length;i++)wmax=Math.max(wmax,Byte.toUnsignedInt(weak[i]));
+        t(wmax<70,"weak-link spectrum stays a calm floor: max="+wmax);
+        int wsum=0;for(int i=0;i<weak.length;i++)wsum+=Byte.toUnsignedInt(weak[i]);
+        t(wsum/64>=8&&wsum/64<=48,"weak-link floor in a sane band: mean="+(wsum/64));
         Geo.setOrigin(39.9042,116.4074);
         t(Math.abs(Geo.latOf(0)-Geo.ORIGIN_LAT)<1e-9,"world origin latitude");
         t(Math.abs(Geo.lonOf(0)-Geo.ORIGIN_LON)<1e-9,"world origin longitude");

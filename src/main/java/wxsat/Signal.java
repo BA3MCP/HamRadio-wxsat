@@ -110,16 +110,21 @@ final class Signal {
             }
         }
         double[] mag=new double[BINS];
-        double max=1e-6;
         for(int b=0;b<BINS;b++){
             // BINS groups cover FFT bins 0..255 (0 to 12 kHz at 46.875 Hz per bin), 4 bins per group.
             double sum=0;for(int k=b*4;k<b*4+4;k++)sum+=Math.hypot(re[k],im[k]);
-            mag[b]=sum/4.0;if(mag[b]>max)max=mag[b];
+            mag[b]=sum/4.0;
         }
+        // Reference the median bin instead of the per-frame maximum: normalising against the maximum blew
+        // the noise floor up to full scale when the link is weak, rendering the spectrum as a full-height
+        // dancing wall. With a median reference the floor stays pinned near 29% and a real carrier rises
+        // to 100% only when it genuinely exceeds the noise by ~25 dB (strong APT subcarrier ≈ 31 dB).
+        double[] sorted=mag.clone();java.util.Arrays.sort(sorted);
+        double noise=Math.max(1e-9,sorted[BINS/2]);
         byte[] out=new byte[BINS];
         for(int b=0;b<BINS;b++){
-            double db=20*Math.log10(Math.max(1e-4,mag[b]/max));
-            out[b]=(byte)Math.round(Math.clamp((db+42)/42.0,0,1)*100);
+            double db=20*Math.log10(Math.max(1e-9,mag[b]/noise));
+            out[b]=(byte)Math.round(Math.clamp((db+10)/35.0,0,1)*100);
         }
         return out;
     }

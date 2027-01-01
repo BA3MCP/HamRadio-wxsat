@@ -703,44 +703,49 @@ final class StationScreen extends Screen {
             String want = lng(state, "hz") + "";
             if (!freqBox.getValue().equals(want)) freqBox.setValue(want);
         }
-        button(g, "调谐", ax + 2, ay + 60, lw - 4, 16, true, this::applyFrequency);
+        // Compact layout: the old compact row pitch (15) was smaller than the button height (16) and the
+        // first right-column button used a fixed -18 offset, so rows overlapped and misaligned at 4x GUI
+        // scale. Bias/Doppler now share a row in both modes (the right half was empty before).
+        boolean cp = compact();
+        int btnH = cp ? 13 : 16;
+        button(g, "调谐", ax + 2, ay + (cp ? 37 : 60), lw - 4, cp ? 14 : 16, true, this::applyFrequency);
         int bw = (lw - 6) / 2;
-        int bs = compact() ? 15 : 18;
-        int by = ay + (compact() ? 64 : 80);
+        int bs = cp ? 15 : 18;
+        int by = ay + (cp ? 53 : 80);
         int sdr = num(state, "sdr"), rate = num(state, "rate"), gain = num(state, "gain");
         String pol = str(state, "polar");
         boolean bias = (num(state, "setting") & 1) != 0, dop = (num(state, "setting") & 2) != 0;
         JsonObject listen = obj(state, "listen");
         boolean lOn = listen != null && bool(listen, "enabled"), spOn = listen != null && bool(listen, "speaker");
-        button(g, "SDR " + (sdr + 1) + "/4", ax + 2, by, bw, 16, () -> send("receiver", (sdr + 1) % 4)); by += bs;
-        button(g, fmt("%d kS/s", rate / 1000), ax + 2 + bw + 2, by - 18, bw, 16, () -> cycleRate(rate));
-        button(g, "增益 " + gain + " dB", ax + 2, by, bw, 16, () -> cycleGain(gain));
-        button(g, "极化 " + pol, ax + 2 + bw + 2, by, bw, 16, () -> send("polar", switch (pol) { case "RHCP" -> "LHCP"; case "LHCP" -> "LINEAR"; default -> "RHCP"; })); by += bs;
-        button(g, "偏置 " + (bias ? "开" : "关"), ax + 2, by, bw, 16, !bias, () -> send("bias", "")); by += bs;
-        button(g, "多普勒 " + (dop ? "开" : "关"), ax + 2, by, bw, 16, dop, () -> send("doppler", "")); by += bs;
-        button(g, "静噪 −", ax + 2, by, bw, 16, () -> send("squelch", num(state, "squelch") - 2));
-        button(g, "静噪 +", ax + 2 + bw + 2, by, bw, 16, () -> send("squelch", num(state, "squelch") + 2)); by += bs;
-        button(g, "监听 " + (lOn ? "开" : "关"), ax + 2, by, bw, 16, lOn, () -> send("listen", ""));
-        button(g, "扬声器 " + (spOn ? "开" : "关"), ax + 2 + bw + 2, by, bw, 16, spOn, () -> send("speaker", "")); by += bs;
-        button(g, "◀ 上一颗", ax + 2, by, bw, 16, () -> stepSatellite(-1));
-        button(g, "下一颗 ▶", ax + 2 + bw + 2, by, bw, 16, () -> stepSatellite(1)); by += 22;
+        button(g, "SDR " + (sdr + 1) + "/4", ax + 2, by, bw, btnH, () -> send("receiver", (sdr + 1) % 4));
+        button(g, fmt("%d kS/s", rate / 1000), ax + 2 + bw + 2, by, bw, btnH, () -> cycleRate(rate)); by += bs;
+        button(g, "增益 " + gain + " dB", ax + 2, by, bw, btnH, () -> cycleGain(gain));
+        button(g, "极化 " + pol, ax + 2 + bw + 2, by, bw, btnH, () -> send("polar", switch (pol) { case "RHCP" -> "LHCP"; case "LHCP" -> "LINEAR"; default -> "RHCP"; })); by += bs;
+        button(g, "偏置 " + (bias ? "开" : "关"), ax + 2, by, bw, btnH, !bias, () -> send("bias", ""));
+        button(g, "多普勒 " + (dop ? "开" : "关"), ax + 2 + bw + 2, by, bw, btnH, dop, () -> send("doppler", "")); by += bs;
+        button(g, "静噪 −", ax + 2, by, bw, btnH, () -> send("squelch", num(state, "squelch") - 2));
+        button(g, "静噪 +", ax + 2 + bw + 2, by, bw, btnH, () -> send("squelch", num(state, "squelch") + 2)); by += bs;
+        button(g, "监听 " + (lOn ? "开" : "关"), ax + 2, by, bw, btnH, lOn, () -> send("listen", ""));
+        button(g, "扬声器 " + (spOn ? "开" : "关"), ax + 2 + bw + 2, by, bw, btnH, spOn, () -> send("speaker", "")); by += bs;
+        button(g, "◀ 上一颗", ax + 2, by, bw, btnH, () -> stepSatellite(-1));
+        button(g, "下一颗 ▶", ax + 2 + bw + 2, by, bw, btnH, () -> stepSatellite(1)); by += cp ? 17 : 22;
         boolean rec = "RECORDING".equals(livePhase), sched = "SCHEDULED".equals(livePhase);
-        button(g, rec ? "■ 停止录制" : sched ? "✕ 取消预约" : "● 开始录制", ax + 2, by, lw - 4, 22, true, true,
+        button(g, rec ? "■ 停止录制" : sched ? "✕ 取消预约" : "● 开始录制", ax + 2, by, lw - 4, cp ? 16 : 22, true, true,
                 () -> send(rec || sched ? "cancel" : "record", ""));
-        by += 26;
-        button(g, "预约下次过境", ax + 2, by, lw - 4, 16, () -> send("reserve", ""));
-        by += 20;
+        by += cp ? 18 : 26;
+        button(g, "预约下次过境", ax + 2, by, lw - 4, cp ? 13 : 16, () -> send("reserve", ""));
+        by += cp ? 15 : 20;
         int ly = by;
-        txt(g, str(state, "job").isEmpty() ? str(state, "status") : str(state, "job"), ax + 5, ly, C_TEXT, lw - 10); ly += 12;
-        txt(g, str(state, "reason"), ax + 5, ly, C_RED, lw - 10); ly += 12;
-        if (!liveStage.isEmpty()) txt(g, "阶段：" + liveStage, ax + 5, ly, C_DIM, lw - 10);
+        txt(g, str(state, "job").isEmpty() ? str(state, "status") : str(state, "job"), ax + 5, ly, C_TEXT, lw - 10); ly += 10;
+        txt(g, str(state, "reason"), ax + 5, ly, C_RED, lw - 10); ly += 10;
+        if (!cp && !liveStage.isEmpty()) txt(g, "阶段：" + liveStage, ax + 5, ly, C_DIM, lw - 10);
 
         // ---- right: spectrum + waterfall
         int specH = Math.max(70, (int) (ah * 0.42));
         int wfY = ay + specH + 6, wfH = Math.max(40, ah - specH - 6 - 46);
         g.fill(rx, ay, rx + rw, ay + specH, 0xFF07111A);
         border(g, rx, ay, rw, specH, C_BORDER);
-        g.text(font, fmt("FFT 频谱 · %.6f MHz · SNR %+.1f dB", liveHz / 1e6, liveSnr), rx + 6, ay + 4, C_MUTED, false);
+        txt(g, fmt("FFT 频谱 · %.6f MHz · SNR %+.1f dB", liveHz / 1e6, liveSnr), rx + 6, ay + 4, C_MUTED, rw - 12);
         int gx = rx + 6, gy = ay + 16, gw = rw - 12, gh = specH - 22;
         for (int i = 1; i < 8; i++) g.fill(gx + i * gw / 8, gy, gx + i * gw / 8 + 1, gy + gh, 0xFF122232);
         for (int i = 0; i < 64; i++) {
@@ -769,8 +774,8 @@ final class StationScreen extends Screen {
         int total = Math.max(1, liveTotal > 0 ? liveTotal : Math.max(1, num(state, "passLines")));
         double frac = livePhase.isEmpty() ? 0 : (double) liveRows / total;
         progress(g, rx, py, rw, 10, frac, "RECORDING".equals(livePhase) ? 0xFF35C5E8 : C_AMBER);
-        g.text(font, String.format(Locale.ROOT, "%-14s %3d/%-3d 行 · 丢行 %d · %s", livePhase.isEmpty() ? "IDLE" : livePhase, liveRows, liveTotal, liveBad, liveStage),
-                rx + 4, py + 14, C_MUTED, false);
+        txt(g, String.format(Locale.ROOT, "%-14s %3d/%-3d 行 · 丢行 %d · %s", livePhase.isEmpty() ? "IDLE" : livePhase, liveRows, liveTotal, liveBad, liveStage),
+                rx + 4, py + 14, C_MUTED, rw - 8);
         txt(g, "链路：" + str(state, "reason"), rx + 4, py + 26, C_DIM, rw - 8);
     }
 
