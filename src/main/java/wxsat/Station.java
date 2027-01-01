@@ -386,12 +386,15 @@ case "auto_record"->{if(u.id.equals("station_pc")){u.autoRecord=!u.autoRecord;if
             var ref=new Ref(pos,MAIN,e.units[MAIN].serial);
             if(JOBS.values().stream().anyMatch(m->m.containsKey(ref)))continue;
             if(JOBS.values().stream().mapToInt(Map::size).sum()>=16)continue;
-            var owned=jobs(entry.owner());if(owned.size()>=3)continue;
+            var ownedMap=JOBS.get(entry.owner());if(ownedMap!=null&&ownedMap.size()>=3)continue;
             var obs=Orbits.observerAt(pos);
             Orbits.Sat best=null;Orbit.Pass bestPass=null;
             for(var sat:Orbits.CATALOG){
                 if(sat.geo()||sat.demo())continue;
-                var pass=Orbits.pass(sat,now,obs);
+                // Non-blocking cache lookup: on a 6-hour bucket rollover the first pass computation for
+                // 42 satellites used to run synchronously on the server thread (~0.5-1 s hitch); the
+                // async fill returns null here and the next 5 s cycle picks it up.
+                var pass=Orbits.cachedPass(sat,now,obs);
                 if(pass==null)continue;
                 if(pass.rise()-now>WxConfig.preAosSeconds+WxConfig.acquireGraceSeconds)continue;
                 if(bestPass==null||pass.rise()<bestPass.rise()){best=sat;bestPass=pass;}
@@ -399,7 +402,7 @@ case "auto_record"->{if(u.id.equals("station_pc")){u.autoRecord=!u.autoRecord;if
             if(best==null)continue;
             var u=e.units[MAIN];
             u.target=best.id();u.hz=best.hz();u.rate=best.width()>600_000?2_560_000:1_024_000;u.polar=best.polar();
-            owned.put(ref,new Job(entry.owner(),level,ref,best.id(),tune(u),bestPass.rise(),bestPass.set(),Phase.SCHEDULED));
+            jobs(entry.owner()).put(ref,new Job(entry.owner(),level,ref,best.id(),tune(u),bestPass.rise(),bestPass.set(),Phase.SCHEDULED));
             u.status="自动预约 "+best.name()+" "+Orbits.utc(bestPass.rise());e.sync();
             reservationsDirty=true;
         }
