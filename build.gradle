@@ -25,8 +25,17 @@ loom {
 // 母模组编译依赖：默认取相邻目录 HamRadio 构建产出的 jar，可用 -PhamradioJar=路径 覆盖。
 // 只参与编译（compileOnly），打进 wxsat 的 jar 里不包含任何母模组类。
 def hamradioVersionProp = providers.gradleProperty('hamradio_version').orElse('3.4.0').get()
-def siblingHamradioJar = new File(rootDir.parentFile, "HamRadio/build/libs/hamradio-${hamradioVersionProp}.jar")
-def hamradioJarFile = file(providers.gradleProperty('hamradioJar').getOrElse(siblingHamradioJar.absolutePath))
+def siblingLibs = new File(rootDir.parentFile, "HamRadio/build/libs")
+// 先找与 hamradio_version 对应的 jar；不在时（本地 HamRadio 已升级）退回 libs 里最新的非 sources jar，
+// 本地裸跑 gradlew build 不再因父模组版本号对不上而直接失败；干净环境仍需 -PhamradioJar= 指定。
+def defaultHamradioJar = new File(siblingLibs, "hamradio-${hamradioVersionProp}.jar")
+if (!defaultHamradioJar.isFile() && siblingLibs.isDirectory()) {
+    def newest = siblingLibs.listFiles({ f ->
+        f.isFile() && f.name.startsWith('hamradio-') && f.name.endsWith('.jar') && !f.name.endsWith('-sources.jar')
+    } as FileFilter)?.max { it.lastModified() }
+    if (newest != null) defaultHamradioJar = newest
+}
+def hamradioJarFile = file(providers.gradleProperty('hamradioJar').getOrElse(defaultHamradioJar.absolutePath))
 
 dependencies {
 	compileOnly files(hamradioJarFile)

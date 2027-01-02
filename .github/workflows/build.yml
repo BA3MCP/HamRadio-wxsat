@@ -43,5 +43,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: hamradio-wxsat-jar
-          path: build/libs/hamradio-wxsat-*.jar
+          path: |
+            build/libs/hamradio-wxsat-*.jar
+            !build/libs/*-sources.jar
           if-no-files-found: error

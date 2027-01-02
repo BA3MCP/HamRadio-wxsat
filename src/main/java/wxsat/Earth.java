@@ -45,7 +45,7 @@ public final class Earth {
         synchronized (Earth.class) {
             if (bits != null) return;
             long[] b = new long[W * H / 64];
-            try (InputStream in = Earth.class.getResourceAsStream("/assets/hamradio_wxsat/earth_land.png")) {
+            try (InputStream in = Earth.class.getResourceAsStream("/assets/hamradio_wxsat/textures/earth_land.png")) {
                 if (in != null) {
                     BufferedImage img = javax.imageio.ImageIO.read(in);
                     if (img != null) {
