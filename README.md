@@ -3,11 +3,17 @@
 Minecraft Java Edition：26.2
 加载器：Fabric ≥0.20.1
 游戏运行 Java：≥25；源码构建 JDK：25
-前置：HamRadio 3.4.x–3.5.x（推荐 3.5.4；`depends` 区间 `>=3.4.0 <4`，自 1.3.2 起）、Fabric API ≥0.161.0+26.2
+前置：HamRadio ≥3.4.0 <4（推荐 3.6.x；`depends` 区间自 1.3.2 起）、Fabric API ≥0.161.0+26.2
 
 HamRadio 的气象卫星地面站附属。在游戏里架天线、串低噪放与滤波器、拉同轴、插 USB SDR，按真实链路预算判断能不能收到，把落地的扫描行解成按真实幅宽比例成像的多光谱云图。不接现实 SDR，不下载真实卫星图。
 
 ## 本版本更新
+
+### 1.5.3
+
+* **构建链修复**：本地裸跑 `gradlew build` 的默认编译依赖改为「先找与 `hamradio_version` 对应的父模组 jar，找不到则自动取相邻 HamRadio `build/libs` 里最新的非 sources jar」——本地 HamRadio 升级后不再构建断裂，也不用手动传 `-PhamradioJar=`（CI 显式传参行为不变）。
+* **文档与资源**：两份根目录文档去掉文件名里的版本号并修正前置描述（3.2.3 精确匹配的旧说法 → `>=3.4.0 <4` 区间）；`earth_land.png` 移入 `textures/` 规范路径（`Earth` 读取路径同步更新）；删除 1.0.0 时代的过期校验脚本 `tools/check_assets.py`（断言 `=3.2.3`/`1.0.0`，对现行配置必然报错）。
+* **CI**：产物排除 `-sources` jar；新增「手动发布」工作流——Actions 页 Run workflow 输入版本号即自动构建、生成 Release 并附 jar 与 SHA-256（更新说明自动取 README 对应版本段落）。
 
 ### 1.5.2
 

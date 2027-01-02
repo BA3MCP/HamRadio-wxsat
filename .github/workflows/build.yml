@@ -3,8 +3,17 @@ name: Build
 on:
   push:
     branches: [ master, main ]
+    tags: [ 'v*' ]
   pull_request:
   workflow_dispatch:
+    inputs:
+      version:
+        description: '发布版本号（不带 v，如 1.5.3）'
+        required: true
+        default: '1.5.3'
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -47,3 +56,23 @@ jobs:
             build/libs/hamradio-wxsat-*.jar
             !build/libs/*-sources.jar
           if-no-files-found: error
+
+      - name: Release
+        if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VER: ${{ github.event_name == 'workflow_dispatch' && inputs.version || '' }}
+        run: |
+          if [ -z "$VER" ]; then VER="${GITHUB_REF_NAME#v}"; fi
+          BODY=$(awk -v ver="$VER" 'index($0, "### " ver)==1 {f=1; next} f && /^### / {exit} f {print}' README.md)
+          if [ -z "$BODY" ]; then echo "README.md 里没有找到 ### $VER 更新段落" >&2; exit 1; fi
+          JAR=$(ls build/libs/hamradio-wxsat-*.jar | grep -v -- '-sources' | head -n 1)
+          SHA=$(sha256sum "$JAR" | awk '{print $1}')
+          BODY="$BODY
+
+---
+
+\`$(basename "$JAR")\`（$(stat -c %s "$JAR") B）SHA-256：
+\`$SHA\`"
+          gh release create "v$VER" "$JAR" --title "HamRadio-wxsat $VER" --notes "$BODY" --target "$GITHUB_SHA"
