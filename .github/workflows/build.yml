@@ -65,14 +65,10 @@ jobs:
           VER: ${{ github.event_name == 'workflow_dispatch' && inputs.version || '' }}
         run: |
           if [ -z "$VER" ]; then VER="${GITHUB_REF_NAME#v}"; fi
-          BODY=$(awk -v ver="$VER" 'index($0, "### " ver)==1 {f=1; next} f && /^### / {exit} f {print}' README.md)
-          if [ -z "$BODY" ]; then echo "README.md 里没有找到 ### $VER 更新段落" >&2; exit 1; fi
+          BODY=$(awk -v ver="$VER" 'index($0, "### " ver)==1 {f=1; next} f && /^### / {exit} f {print}' README.md | tr -d '\r')
+          if [ -z "$BODY" ]; then echo "ERROR: no ### $VER section in README.md" >&2; exit 1; fi
           JAR=$(ls build/libs/hamradio-wxsat-*.jar | grep -v -- '-sources' | head -n 1)
+          SIZE=$(stat -c %s "$JAR")
           SHA=$(sha256sum "$JAR" | awk '{print $1}')
-          BODY="$BODY
-
----
-
-\`$(basename "$JAR")\`（$(stat -c %s "$JAR") B）SHA-256：
-\`$SHA\`"
-          gh release create "v$VER" "$JAR" --title "HamRadio-wxsat $VER" --notes "$BODY" --target "$GITHUB_SHA"
+          printf '%s\n\n---\n\n%s (%s bytes) SHA-256:\n%s\n' "$BODY" "$(basename "$JAR")" "$SIZE" "$SHA" > release_body.md
+          gh release create "v$VER" "$JAR" --title "HamRadio-wxsat $VER" --notes-file release_body.md --target "$GITHUB_SHA"
